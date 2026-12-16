@@ -18,13 +18,13 @@ crons = ["*/5 * * * *"]
 [[d1_databases]]
 binding = "DB"
 database_name = "orchesta-db"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "6aa501c7-c7b9-4f37-9a3a-de991eac01e9"
 migrations_dir = "migrations"
 
-# Cloudflare R2 (Artifacts, Reports, Archives) — create with `wrangler r2 bucket create orchesta-artifacts`
-[[r2_buckets]]
-binding = "ARTIFACTS"
-bucket_name = "orchesta-artifacts"
+# Cloudflare R2 (Optional in zero-card Bootstrap mode; uncomment after enabling R2 in Cloudflare Dashboard)
+# [[r2_buckets]]
+# binding = "ARTIFACTS"
+# bucket_name = "orchesta-artifacts"
 
 # Cloudflare Queues (Free tier: 10,000 ops/day) — create with `wrangler queues create orchesta-tasks`
 [[queues.producers]]

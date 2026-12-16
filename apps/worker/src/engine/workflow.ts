@@ -88,9 +88,11 @@ export class AgentTaskWorkflow extends WorkflowEntrypoint<Env, AgentWorkflowPara
         summary,
       ].join('\n');
 
-      await this.env.ARTIFACTS.put(r2Key, artifactBody, {
-        httpMetadata: { contentType: 'text/markdown; charset=utf-8' },
-      });
+      if (this.env.ARTIFACTS) {
+        await this.env.ARTIFACTS.put(r2Key, artifactBody, {
+          httpMetadata: { contentType: 'text/markdown; charset=utf-8' },
+        });
+      }
 
       await this.env.DB.prepare(
         `INSERT INTO task_steps (id, task_id, step_number, step_type, summary, payload_r2_key, status, duration_ms, created_at)
@@ -100,8 +102,8 @@ export class AgentTaskWorkflow extends WorkflowEntrypoint<Env, AgentWorkflowPara
         .run();
 
       await this.env.DB.prepare(
-        `INSERT INTO artifacts (id, project_id, task_id, created_by_agent_id, title, artifact_type, mime_type, r2_key, size_bytes, summary, created_at)
-         VALUES (?, ?, ?, ?, ?, 'REPORT', 'text/markdown', ?, ?, ?, ?)`
+        `INSERT INTO artifacts (id, project_id, task_id, created_by_agent_id, title, artifact_type, mime_type, r2_key, size_bytes, summary, content, created_at)
+         VALUES (?, ?, ?, ?, ?, 'REPORT', 'text/markdown', ?, ?, ?, ?, ?)`
       )
         .bind(
           newId('art'),
@@ -112,6 +114,7 @@ export class AgentTaskWorkflow extends WorkflowEntrypoint<Env, AgentWorkflowPara
           r2Key,
           new TextEncoder().encode(artifactBody).byteLength,
           summary,
+          this.env.ARTIFACTS ? null : artifactBody,
           now
         )
         .run();

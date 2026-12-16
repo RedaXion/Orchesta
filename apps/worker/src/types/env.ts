@@ -14,7 +14,7 @@ export interface AgentWorkflowBinding {
 export interface Env {
   // Bindings
   DB: D1Database;
-  ARTIFACTS: R2Bucket;
+  ARTIFACTS?: R2Bucket;
   TASK_QUEUE: Queue<TaskQueueMessage>;
   AGENT_WORKFLOW: AgentWorkflowBinding;
   AI: Ai;
