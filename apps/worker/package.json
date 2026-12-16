@@ -1,0 +1,25 @@
+{
+  "name": "@orchesta/worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "db:migrate:local": "wrangler d1 migrations apply orchesta-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply orchesta-db --remote"
+  },
+  "dependencies": {
+    "@orchesta/shared": "*",
+    "hono": "^4.7.5",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250321.0",
+    "typescript": "^5.8.2",
+    "vitest": "^3.0.9",
+    "wrangler": "^3.114.0"
+  }
+}

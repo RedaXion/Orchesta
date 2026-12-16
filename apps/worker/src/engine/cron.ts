@@ -1,0 +1,168 @@
+import type { Env } from '../types/env';
+import { isGlobalPaused, recordAudit } from '../lib/audit';
+import { findReadyPendingTasks } from '../lib/dag';
+import { computeNextRunUtc } from '../lib/cron-parser';
+import { newId, nowIso } from '../lib/ids';
+
+interface DueSchedule {
+  id: string;
+  name: string;
+  cron_expression: string;
+  project_id: string;
+  target_agent_id: string;
+  task_template_json: string;
+}
+
+interface StalledTask {
+  id: string;
+  project_id: string;
+  assigned_agent_id: string;
+  retry_count: number;
+  max_retries: number;
+}
+
+/**
+ * Master Heartbeat Cron (runs every 5 minutes via a single Cloudflare Cron Trigger).
+ * 1. Checks Global Kill Switch.
+ * 2. Fires due recurring schedules from D1.
+ * 3. Dispatches ready PENDING tasks whose DAG dependencies are COMPLETED.
+ * 4. Recovers stalled RUNNING tasks with expired heartbeats.
+ */
+export async function runMasterHeartbeat(env: Env): Promise<{
+  skipped: boolean;
+  schedulesTriggered: number;
+  tasksDispatched: number;
+  stalledRecovered: number;
+}> {
+  if (await isGlobalPaused(env.DB)) {
+    return { skipped: true, schedulesTriggered: 0, tasksDispatched: 0, stalledRecovered: 0 };
+  }
+
+  const now = nowIso();
+  let schedulesTriggered = 0;
+  let tasksDispatched = 0;
+  let stalledRecovered = 0;
+
+  // 1. Evaluate due schedules
+  const { results: dueSchedules } = await env.DB.prepare(
+    `SELECT id, name, cron_expression, project_id, target_agent_id, task_template_json
+     FROM schedules
+     WHERE enabled = 1 AND next_run_at <= ?
+     ORDER BY next_run_at ASC
+     LIMIT 10`
+  )
+    .bind(now)
+    .all<DueSchedule>();
+
+  for (const sch of dueSchedules) {
+    try {
+      const tpl = JSON.parse(sch.task_template_json) as {
+        title: string;
+        description: string;
+        verifiable_goal: string;
+        priority?: number;
+        complexity?: string;
+      };
+      const nextRunAt = computeNextRunUtc(sch.cron_expression, new Date());
+      const taskId = newId('tsk');
+
+      await env.DB.prepare(
+        `INSERT INTO tasks (id, project_id, assigned_agent_id, title, description, verifiable_goal, priority, status, complexity, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?)`
+      )
+        .bind(
+          taskId,
+          sch.project_id,
+          sch.target_agent_id,
+          tpl.title,
+          tpl.description,
+          tpl.verifiable_goal,
+          tpl.priority ?? 5,
+          tpl.complexity ?? 'LOW',
+          now,
+          now
+        )
+        .run();
+
+      await env.DB.prepare(
+        `UPDATE schedules SET last_run_at = ?, next_run_at = ? WHERE id = ?`
+      )
+        .bind(now, nextRunAt, sch.id)
+        .run();
+
+      schedulesTriggered++;
+    } catch (err) {
+      await recordAudit(env.DB, {
+        actorType: 'SYSTEM',
+        actorId: 'master_cron',
+        action: 'SCHEDULE_TRIGGER_ERROR',
+        resourceType: 'schedule',
+        resourceId: sch.id,
+        metadata: { error: (err as Error).message },
+      });
+    }
+  }
+
+  // 2. Dispatch ready PENDING tasks (all DAG dependencies satisfied)
+  const readyTasks = await findReadyPendingTasks(env.DB, 10);
+  for (const t of readyTasks) {
+    const updated = await env.DB.prepare(
+      `UPDATE tasks SET status = 'ASSIGNED', updated_at = ? WHERE id = ? AND status = 'PENDING'`
+    )
+      .bind(now, t.id)
+      .run();
+
+    if (updated.meta.changes > 0) {
+      await env.TASK_QUEUE.send({
+        type: 'EXECUTE_TASK',
+        taskId: t.id,
+        projectId: t.project_id,
+        agentId: t.assigned_agent_id,
+        enqueuedAt: now,
+      });
+      tasksDispatched++;
+    }
+  }
+
+  // 3. Recover stalled RUNNING tasks (heartbeat older than 15 minutes)
+  const cutoffIso = new Date(Date.now() - 15 * 60 * 1000).toISOString();
+  const { results: stalledTasks } = await env.DB.prepare(
+    `SELECT id, project_id, assigned_agent_id, retry_count, max_retries
+     FROM tasks
+     WHERE status = 'RUNNING' AND heartbeat_at IS NOT NULL AND heartbeat_at < ?
+     LIMIT 10`
+  )
+    .bind(cutoffIso)
+    .all<StalledTask>();
+
+  for (const st of stalledTasks) {
+    if (st.retry_count < st.max_retries) {
+      await env.DB.prepare(
+        `UPDATE tasks
+         SET status = 'ASSIGNED', retry_count = retry_count + 1, last_error = 'Recovered from stalled heartbeat', updated_at = ?
+         WHERE id = ?`
+      )
+        .bind(now, st.id)
+        .run();
+
+      await env.TASK_QUEUE.send({
+        type: 'EXECUTE_TASK',
+        taskId: st.id,
+        projectId: st.project_id,
+        agentId: st.assigned_agent_id,
+        enqueuedAt: now,
+      });
+    } else {
+      await env.DB.prepare(
+        `UPDATE tasks
+         SET status = 'FAILED', last_error = 'Max retries exceeded after stalled heartbeat', updated_at = ?
+         WHERE id = ?`
+      )
+        .bind(now, st.id)
+        .run();
+    }
+    stalledRecovered++;
+  }
+
+  return { skipped: false, schedulesTriggered, tasksDispatched, stalledRecovered };
+}

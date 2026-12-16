@@ -1,0 +1,22 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+build/
+.wrangler/
+
+# Secrets & Local Environment (NEVER commit)
+.env
+.env.*
+.dev.vars
+.dev.vars.*
+*.pem
+*.key
+
+# OS & Editor
+.DS_Store
+*.log
+.vscode/
+.idea/

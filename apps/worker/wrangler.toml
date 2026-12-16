@@ -1,0 +1,49 @@
+name = "orchesta-control-plane"
+main = "src/index.ts"
+compatibility_date = "2025-03-20"
+compatibility_flags = ["nodejs_compat"]
+
+[observability]
+enabled = true
+
+[vars]
+ENVIRONMENT = "production"
+BUDGET_MODE = "BOOTSTRAP_FREE"
+
+# Master Heartbeat Cron (every 5 minutes — uses only 1 of 5 free crons)
+[triggers]
+crons = ["*/5 * * * *"]
+
+# Cloudflare D1 (SQLite + FTS5) — update database_id after `wrangler d1 create orchesta-db`
+[[d1_databases]]
+binding = "DB"
+database_name = "orchesta-db"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+# Cloudflare R2 (Artifacts, Reports, Archives) — create with `wrangler r2 bucket create orchesta-artifacts`
+[[r2_buckets]]
+binding = "ARTIFACTS"
+bucket_name = "orchesta-artifacts"
+
+# Cloudflare Queues (Free tier: 10,000 ops/day) — create with `wrangler queues create orchesta-tasks`
+[[queues.producers]]
+binding = "TASK_QUEUE"
+queue = "orchesta-tasks"
+
+[[queues.consumers]]
+queue = "orchesta-tasks"
+max_batch_size = 5
+max_batch_timeout = 5
+max_retries = 3
+dead_letter_queue = "orchesta-tasks-dlq"
+
+# Cloudflare Workflows (Free tier: 3,000 steps/day)
+[[workflows]]
+name = "agent-task-workflow"
+binding = "AGENT_WORKFLOW"
+class_name = "AgentTaskWorkflow"
+
+# Cloudflare Workers AI (Free tier: 10,000 neurons/day)
+[ai]
+binding = "AI"
