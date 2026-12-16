@@ -16,6 +16,50 @@ export { AgentTaskWorkflow } from './engine/workflow';
 
 const app = new Hono<{ Bindings: Env }>();
 
+// Root status page (full interactive Dashboard will be deployed on Cloudflare Pages in Phase 4)
+app.get('/', (c) => {
+  const html = `<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Orchesta — Autonomous AI Company</title>
+  <style>
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0b0f19; color: #e2e8f0; display: grid; place-items: center; min-height: 100vh; }
+    .card { max-width: 560px; width: 90%; background: #111827; border: 1px solid #1f2937; border-radius: 14px; padding: 28px; box-shadow: 0 12px 40px rgba(0,0,0,0.45); }
+    .badge { display: inline-flex; align-items: center; gap: 8px; background: rgba(16,185,129,0.12); color: #34d399; border: 1px solid rgba(16,185,129,0.3); padding: 4px 12px; border-radius: 999px; font-size: 13px; font-weight: 600; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #10b981; }
+    h1 { margin: 16px 0 8px; font-size: 24px; color: #f8fafc; }
+    p { margin: 0 0 16px; color: #94a3b8; line-height: 1.55; font-size: 15px; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 18px 0; }
+    .box { background: #0f172a; border: 1px solid #1e293b; border-radius: 10px; padding: 12px; }
+    .label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: #64748b; }
+    .value { font-size: 15px; font-weight: 600; color: #f1f5f9; margin-top: 4px; }
+    a { color: #38bdf8; text-decoration: none; font-weight: 500; }
+    a:hover { text-decoration: underline; }
+    .footer { font-size: 13px; color: #64748b; border-top: 1px solid #1f2937; padding-top: 14px; margin-top: 14px; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <span class="badge"><span class="dot"></span> Control Plane Operativo</span>
+    <h1>Orchesta — Autonomous AI Company</h1>
+    <p>Este endpoint es el <strong>Control Plane API</strong> serverless en Cloudflare Workers (Fase 1 completada). El Dashboard interactivo completo se desplegará en Cloudflare Pages en la Fase 4.</p>
+    <div class="grid">
+      <div class="box"><div class="label">Entorno</div><div class="value">${c.env.ENVIRONMENT}</div></div>
+      <div class="box"><div class="label">Modo Presupuesto</div><div class="value">${c.env.BUDGET_MODE}</div></div>
+      <div class="box"><div class="label">Heartbeat Cron</div><div class="value">*/5 * * * * (activo)</div></div>
+      <div class="box"><div class="label">Healthcheck</div><div class="value"><a href="/health">/health &rarr;</a></div></div>
+    </div>
+    <div class="footer">
+      Los endpoints <code>/api/*</code> están protegidos mediante <code>Authorization: Bearer</code> / Cloudflare Zero Trust.
+    </div>
+  </main>
+</body>
+</html>`;
+  return c.html(html);
+});
+
 // Public liveness probe (never exposes sensitive data)
 app.get('/health', (c) => {
   return c.json({
