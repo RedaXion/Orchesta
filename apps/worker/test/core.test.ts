@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { computeNextRunUtc } from '../src/lib/cron-parser';
 import { newId, sha256Hex } from '../src/lib/ids';
 import { buildDefaultStarterGraph, topologicalSort } from '../src/engine/graph-runner';
+import { detectFallbackActions } from '../src/engine/harmon-actions';
 
 describe('Cron Parser (Master Heartbeat Scheduler)', () => {
   it('computes every-5-minutes schedule accurately', () => {
@@ -50,5 +51,26 @@ describe('n8n-Style Project Graph Topological Sort', () => {
     const { nodes, edges } = buildDefaultStarterGraph('Demo', 'Objetivo');
     edges.push({ id: 'cycle', source: 'node_output', target: 'node_ceo' });
     expect(() => topologicalSort(nodes, edges)).toThrow(/ciclo infinito/i);
+  });
+});
+
+describe('Harmon Deterministic Action Safety Net', () => {
+  const sampleTasks = [
+    { id: 'ptk_uni', title: 'Revisar correos de la universidad', bucket: 'TODAY_FOCUS' },
+    { id: 'ptk_ala', title: 'Enviar lista de alabanzas para este domingo (IFDP)', bucket: 'TODAY_FOCUS' },
+  ];
+  const sampleFinances = [
+    { id: 'fin_ifdp', entry_type: 'DEBT', title: 'Deuda con IFDP MA', counterparty: 'IFDP MA', amount_clp: 38000, recurrence: 'ONCE' },
+    { id: 'fin_rail', entry_type: 'DEBT', title: 'Deuda Railway', counterparty: 'Railway', amount_clp: 12000, recurrence: 'ONCE' },
+  ];
+
+  it('detects completing a task from natural Spanish', () => {
+    const acts = detectFallbackActions('Ya revisé los correos de la universidad', sampleTasks, sampleFinances);
+    expect(acts).toEqual([{ type: 'COMPLETE_TASK', id: 'ptk_uni' }]);
+  });
+
+  it('detects partial debt payment in CLP from natural Spanish', () => {
+    const acts = detectFallbackActions('Pagué 10.000 de la deuda de IFDP MA', sampleTasks, sampleFinances);
+    expect(acts).toEqual([{ type: 'PAY_DEBT', id: 'fin_ifdp', amount_clp: 10000 }]);
   });
 });

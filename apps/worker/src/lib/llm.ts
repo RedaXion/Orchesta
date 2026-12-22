@@ -13,15 +13,10 @@ export interface LlmResult {
   durationMs: number;
 }
 
-/**
- * Tier 0 ($0/month) LLM helper for Entrega 1.
- * Prioritizes Cloudflare Workers AI (10,000 neurons/day free, private inside Cloudflare),
- * with optional fallback to Gemini Free Tier if GEMINI_API_KEY is configured.
- */
 const FAST_MODELS = [
   '@cf/meta/llama-3.1-8b-instruct-fast',
-  '@cf/meta/llama-3.2-3b-instruct',
   '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+  '@cf/meta/llama-3.2-3b-instruct',
 ];
 
 const SMART_MODELS = [
@@ -30,6 +25,33 @@ const SMART_MODELS = [
   '@cf/meta/llama-3.2-3b-instruct',
 ];
 
+/**
+ * Runs a Workers AI text model. Supports optional JSON Schema structured output.
+ */
+export async function runWorkersAi(
+  env: Env,
+  model: string,
+  messages: LlmMessage[],
+  maxTokens: number,
+  jsonSchema?: Record<string, unknown>
+): Promise<string> {
+  const ai = env.AI as unknown as {
+    run: (m: string, input: Record<string, unknown>) => Promise<unknown>;
+  };
+  const input: Record<string, unknown> = { messages, max_tokens: maxTokens };
+  if (jsonSchema) {
+    input.response_format = { type: 'json_schema', json_schema: jsonSchema };
+  }
+  const res = (await ai.run(model, input)) as { response?: unknown } | null;
+  const raw = res?.response;
+  if (typeof raw === 'string') return raw.trim();
+  if (raw && typeof raw === 'object') return JSON.stringify(raw);
+  return '';
+}
+
+/**
+ * Tier 0 ($0) helper used by background agents (inbox, micro-steps, workflow nodes).
+ */
 export async function callTier0Llm(
   env: Env,
   messages: LlmMessage[],
@@ -44,18 +66,13 @@ export async function callTier0Llm(
   const started = Date.now();
   const maxTokens = options?.maxTokens ?? 500;
   const models = options?.speed === 'smart' ? SMART_MODELS : FAST_MODELS;
+  const approxIn = Math.ceil(messages.reduce((acc, m) => acc + m.content.length, 0) / 4);
   let lastError: Error | null = null;
 
   for (const model of models) {
     try {
-      const response = (await env.AI.run(model as Parameters<Ai['run']>[0], {
-        messages,
-        max_tokens: maxTokens,
-      })) as { response?: string };
-
-      const text = (response?.response ?? '').trim();
+      const text = await runWorkersAi(env, model, messages, maxTokens);
       const durationMs = Date.now() - started;
-
       await logUsage(env.DB, {
         agentId: options?.agentId ?? 'ceo',
         projectId: options?.projectId,
@@ -64,81 +81,31 @@ export async function callTier0Llm(
         model,
         durationMs,
         status: 'SUCCESS',
-        approxIn: Math.ceil(messages.reduce((acc, m) => acc + m.content.length, 0) / 4),
+        approxIn,
         approxOut: Math.ceil(text.length / 4),
       });
-
       return { text, provider: 'workers_ai', model, durationMs };
     } catch (err) {
       lastError = err as Error;
     }
   }
 
-  // Optional fallback to Gemini Free Tier if configured
-  if (env.GEMINI_API_KEY) {
-    const geminiModel = 'gemini-2.5-flash';
-    const systemText = messages
-      .filter((m) => m.role === 'system')
-      .map((m) => m.content)
-      .join('\n\n');
-    const contents = messages
-      .filter((m) => m.role !== 'system')
-      .map((m) => ({
-        role: m.role === 'assistant' ? 'model' : 'user',
-        parts: [{ text: m.content }],
-      }));
-
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}:generateContent?key=${encodeURIComponent(env.GEMINI_API_KEY)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          systemInstruction: systemText ? { parts: [{ text: systemText }] } : undefined,
-          contents,
-          generationConfig: { maxOutputTokens: maxTokens },
-        }),
-      }
-    );
-
-    if (res.ok) {
-      const data = (await res.json()) as {
-        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-      };
-      const text = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() ?? '';
-      const durationMs = Date.now() - started;
-      await logUsage(env.DB, {
-        agentId: options?.agentId ?? 'ceo',
-        projectId: options?.projectId,
-        taskId: options?.taskId,
-        provider: 'gemini',
-        model: geminiModel,
-        durationMs,
-        status: 'SUCCESS',
-        approxIn: 0,
-        approxOut: Math.ceil(text.length / 4),
-      });
-      return { text, provider: 'gemini', model: geminiModel, durationMs };
-    }
-  }
-
-  const durationMs = Date.now() - started;
   await logUsage(env.DB, {
     agentId: options?.agentId ?? 'ceo',
     projectId: options?.projectId,
     taskId: options?.taskId,
     provider: 'workers_ai',
     model: models[0],
-    durationMs,
+    durationMs: Date.now() - started,
     status: 'ERROR',
     errorMessage: lastError?.message ?? 'Unknown AI error',
-    approxIn: 0,
+    approxIn,
     approxOut: 0,
   });
   throw lastError ?? new Error('No Tier 0 LLM model available');
 }
 
-async function logUsage(
+export async function logUsage(
   db: D1Database,
   params: {
     agentId: string;
@@ -151,6 +118,8 @@ async function logUsage(
     errorMessage?: string;
     approxIn: number;
     approxOut: number;
+    tier?: 'TIER_0_FREE' | 'TIER_1_ECON' | 'TIER_2_PRO';
+    costUsd?: number;
   }
 ): Promise<void> {
   const now = nowIso();
@@ -160,7 +129,7 @@ async function logUsage(
         id, task_id, project_id, agent_id, provider, model, tier,
         input_tokens, output_tokens, cost_usd, duration_ms, status, error_message,
         usage_date, usage_month, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, 'TIER_0_FREE', ?, ?, 0.0, ?, ?, ?, ?, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .bind(
       newId('usg'),
@@ -169,8 +138,10 @@ async function logUsage(
       params.agentId,
       params.provider,
       params.model,
+      params.tier ?? 'TIER_0_FREE',
       params.approxIn,
       params.approxOut,
+      params.costUsd ?? 0,
       params.durationMs,
       params.status,
       params.errorMessage ?? null,

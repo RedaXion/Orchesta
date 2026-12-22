@@ -11,12 +11,15 @@ import {
   Loader2,
   Wallet,
   Mic,
-  MicOff,
+  Square,
   Volume2,
   VolumeX,
   Stethoscope,
   Paperclip,
   X,
+  RotateCcw,
+  History,
+  Cpu,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 
@@ -26,13 +29,25 @@ interface ChatMessage {
   content: string;
   actions_json?: string;
   actions?: Array<{ type: string; label: string }>;
+  attachments_json?: string;
+  model?: string;
   created_at: string;
 }
 
-interface PendingAttachment {
+interface ModelOption {
+  key: string;
+  label: string;
+  provider: string;
+  tier: 'FREE' | 'PAID';
+  speed: string;
+  description: string;
+  available: boolean;
+}
+
+interface UploadedDoc {
+  id: string;
   name: string;
-  mimeType: string;
-  textContent: string;
+  charCount: number;
 }
 
 interface PersonalTask {
@@ -64,18 +79,6 @@ interface FinanceSummary {
   estimated_monthly_income_clp: number;
 }
 
-interface SpeechRecognitionInstance {
-  lang: string;
-  continuous: boolean;
-  interimResults: boolean;
-  onstart: (() => void) | null;
-  onend: (() => void) | null;
-  onerror: ((ev: { error: string }) => void) | null;
-  onresult: ((ev: { results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
-  start: () => void;
-  stop: () => void;
-}
-
 function pickBestSpanishVoice(): SpeechSynthesisVoice | null {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
   const voices = window.speechSynthesis.getVoices();
@@ -89,9 +92,19 @@ function pickBestSpanishVoice(): SpeechSynthesisVoice | null {
 
 export function OverviewPage() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [archivedCount, setArchivedCount] = useState(0);
+  const [showHistory, setShowHistory] = useState(false);
+  const [archivedMessages, setArchivedMessages] = useState<ChatMessage[]>([]);
+  const [models, setModels] = useState<ModelOption[]>([]);
+  const [selectedModelKey, setSelectedModelKey] = useState<string>(
+    () => localStorage.getItem('orquesta_model_key') || 'wai-llama-3.3-70b'
+  );
+
   const [input, setInput] = useState('');
-  const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
+  const [uploadedDocs, setUploadedDocs] = useState<UploadedDoc[]>([]);
+  const [uploading, setUploading] = useState(false);
   const [sending, setSending] = useState(false);
+
   const [focusTasks, setFocusTasks] = useState<PersonalTask[]>([]);
   const [emails, setEmails] = useState<EmailItem[]>([]);
   const [projects, setProjects] = useState<ProjectItem[]>([]);
@@ -100,13 +113,16 @@ export function OverviewPage() {
     estimated_monthly_income_clp: 0,
   });
   const [memoryCount, setMemoryCount] = useState(0);
-  const [listening, setListening] = useState(false);
+
+  const [recording, setRecording] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
   const [voiceReply, setVoiceReply] = useState(false);
-  const [micNotice, setMicNotice] = useState('');
+  const [statusNotice, setStatusNotice] = useState('');
 
   const chatEndRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
 
   const daysToInternado = Math.max(
     0,
@@ -114,15 +130,18 @@ export function OverviewPage() {
   );
 
   async function loadAll() {
-    const [chatRes, tasksRes, inboxRes, projectsRes, finRes] = await Promise.all([
-      apiFetch<{ messages: ChatMessage[]; memories: unknown[] }>('/api/chat'),
+    const [chatRes, modelsRes, tasksRes, inboxRes, projectsRes, finRes] = await Promise.all([
+      apiFetch<{ messages: ChatMessage[]; archived_count: number; memories: unknown[] }>('/api/chat'),
+      apiFetch<{ defaultModelKey: string; models: ModelOption[] }>('/api/chat/models'),
       apiFetch<{ tasks: PersonalTask[] }>('/api/personal-tasks?status=OPEN'),
       apiFetch<{ emails: EmailItem[] }>('/api/inbox'),
       apiFetch<{ projects: ProjectItem[] }>('/api/projects?status=ACTIVE'),
       apiFetch<{ summary: FinanceSummary }>('/api/finances'),
     ]);
     setMessages(chatRes.messages);
+    setArchivedCount(chatRes.archived_count ?? 0);
     setMemoryCount(chatRes.memories.length);
+    setModels(modelsRes.models);
     setFocusTasks(
       tasksRes.tasks
         .filter((t) => t.bucket === 'TODAY_FOCUS' || t.bucket === 'INBOX')
@@ -139,13 +158,18 @@ export function OverviewPage() {
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         window.speechSynthesis.cancel();
       }
-      recognitionRef.current?.stop();
+      mediaRecorderRef.current?.stop();
     };
   }, []);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
+
+  function handleModelChange(key: string) {
+    setSelectedModelKey(key);
+    localStorage.setItem('orquesta_model_key', key);
+  }
 
   function toggleVoiceReply() {
     setVoiceReply((prev) => {
@@ -164,123 +188,124 @@ export function OverviewPage() {
     const bestVoice = pickBestSpanishVoice();
     if (bestVoice) utter.voice = bestVoice;
     utter.lang = bestVoice?.lang || 'es-MX';
-    utter.rate = 1.0;
-    utter.pitch = 1.0;
     window.speechSynthesis.speak(utter);
   }
 
-  function toggleVoiceInput() {
-    setMicNotice('');
-    if (listening && recognitionRef.current) {
-      recognitionRef.current.stop();
-      setListening(false);
+  /**
+   * Server-side Whisper voice dictation (zero browser Google network dependency!).
+   */
+  async function toggleRecording() {
+    setStatusNotice('');
+    if (recording && mediaRecorderRef.current) {
+      mediaRecorderRef.current.stop();
+      setRecording(false);
       return;
     }
 
-    const SpeechRec =
-      (window as unknown as Record<string, unknown>).SpeechRecognition ||
-      (window as unknown as Record<string, unknown>).webkitSpeechRecognition;
-
-    if (!SpeechRec) {
-      setMicNotice('Dictado por voz no soportado en este navegador. Úsalo en Chrome o Safari.');
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setStatusNotice('Este navegador no permite acceso al micrófono.');
       return;
     }
 
     try {
-      const rec = new (SpeechRec as new () => SpeechRecognitionInstance)();
-      rec.lang = 'es-CL';
-      rec.continuous = false;
-      rec.interimResults = true;
-      rec.onstart = () => setListening(true);
-      rec.onend = () => {
-        setListening(false);
-        recognitionRef.current = null;
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mimeType = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : 'audio/mp4';
+      const recorder = new MediaRecorder(stream, { mimeType });
+      audioChunksRef.current = [];
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
       };
-      rec.onerror = (ev) => {
-        setListening(false);
-        recognitionRef.current = null;
-        if (ev.error === 'not-allowed') {
-          setMicNotice('Permiso de micrófono bloqueado. Actívalo en el candado de la barra de dirección.');
-        } else if (ev.error === 'no-speech') {
-          setMicNotice('No escuché voz. Intenta hablar justo al presionar el micrófono.');
-        } else {
-          setMicNotice(`Error de dictado: ${ev.error}`);
+
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(audioChunksRef.current, { type: mimeType });
+        if (blob.size < 400) return;
+
+        setTranscribing(true);
+        try {
+          const form = new FormData();
+          form.append('audio', blob, mimeType.includes('webm') ? 'voice.webm' : 'voice.mp4');
+          const res = await apiFetch<{ text: string }>('/api/chat/transcribe', {
+            method: 'POST',
+            body: form,
+          });
+          if (res.text) {
+            setInput((prev) => (prev ? `${prev} ${res.text}` : res.text));
+          } else {
+            setStatusNotice('No se detectó voz clara en la grabación.');
+          }
+        } catch (err) {
+          setStatusNotice(`Error al transcribir: ${(err as Error).message}`);
+        } finally {
+          setTranscribing(false);
         }
       };
-      rec.onresult = (ev) => {
-        let finalText = '';
-        for (let i = 0; i < ev.results.length; i++) {
-          finalText += ev.results[i][0].transcript;
-        }
-        if (finalText.trim()) {
-          setInput(finalText.trim());
-        }
-      };
-      recognitionRef.current = rec;
-      rec.start();
-    } catch (err) {
-      setMicNotice(`No se pudo iniciar el micrófono: ${(err as Error).message}`);
+
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setRecording(true);
+    } catch {
+      setStatusNotice('Permiso de micrófono denegado. Habilítalo en tu navegador.');
     }
   }
 
   async function handleFileSelect(e: ChangeEvent<HTMLInputElement>) {
     const files = e.target.files;
     if (!files || files.length === 0) return;
+    setUploading(true);
+    setStatusNotice('');
 
-    const loaded: PendingAttachment[] = [];
-    for (const file of Array.from(files).slice(0, 3)) {
-      const isTextLike =
-        file.type.startsWith('text/') ||
-        /\.(txt|md|csv|json|ts|tsx|js|html|css)$/i.test(file.name);
-
-      let textContent = '';
-      if (isTextLike) {
-        textContent = (await file.text()).slice(0, 45000);
-      } else {
-        // Basic readable text extraction fallback for PDFs/docs or metadata notice
-        const raw = await file.text().catch(() => '');
-        const readable = raw.replace(/[^\x20-\x7E\u00C0-\u024F\n\r\t]/g, ' ').replace(/\s{2,}/g, ' ').trim();
-        textContent =
-          readable.length > 80
-            ? readable.slice(0, 45000)
-            : `Archivo binario adjunto (${file.name}, ${Math.round(file.size / 1024)} KB). Para PDFs complejos, copia y pega el texto o súbelo en .txt/.md para lectura 100% exacta.`;
+    try {
+      const newlyUploaded: UploadedDoc[] = [];
+      for (const file of Array.from(files).slice(0, 3)) {
+        const form = new FormData();
+        form.append('file', file);
+        const res = await apiFetch<UploadedDoc>('/api/chat/upload', {
+          method: 'POST',
+          body: form,
+        });
+        newlyUploaded.push(res);
       }
-
-      loaded.push({
-        name: file.name,
-        mimeType: file.type || 'application/octet-stream',
-        textContent,
-      });
+      setUploadedDocs((prev) => [...prev, ...newlyUploaded].slice(0, 3));
+      setMemoryCount((c) => c + newlyUploaded.length);
+    } catch (err) {
+      setStatusNotice(`Error al subir archivo: ${(err as Error).message}`);
+    } finally {
+      setUploading(false);
+      e.target.value = '';
     }
+  }
 
-    setAttachments((prev) => [...prev, ...loaded].slice(0, 3));
-    e.target.value = '';
+  async function handleArchiveChat() {
+    if (messages.length === 0) return;
+    await apiFetch('/api/chat/archive', { method: 'POST' });
+    setMessages([]);
+    setArchivedCount((c) => c + messages.length);
+    setStatusNotice('Conversación archivada en tu historial (nada se borró).');
+  }
+
+  async function openHistory() {
+    const res = await apiFetch<{ messages: ChatMessage[] }>('/api/chat/history');
+    setArchivedMessages(res.messages);
+    setShowHistory(true);
   }
 
   async function handleSend(e: FormEvent, preset?: string) {
     e.preventDefault();
     const text = (preset ?? input).trim();
-    const currentAttachments = preset ? [] : attachments;
-    if ((!text && currentAttachments.length === 0) || sending) return;
-
-    if (listening && recognitionRef.current) {
-      recognitionRef.current.stop();
-    }
+    const currentDocs = preset ? [] : uploadedDocs;
+    if ((!text && currentDocs.length === 0) || sending) return;
 
     setInput('');
-    setAttachments([]);
-    setMicNotice('');
+    setUploadedDocs([]);
+    setStatusNotice('');
     setSending(true);
 
     const optimistic: ChatMessage = {
       id: `tmp_${Date.now()}`,
       role: 'user',
-      content: [
-        text,
-        currentAttachments.length > 0 ? `📎 Adjuntos: ${currentAttachments.map((a) => a.name).join(', ')}` : '',
-      ]
-        .filter(Boolean)
-        .join('\n'),
+      content: text || `Analiza: ${currentDocs.map((d) => d.name).join(', ')}`,
       created_at: new Date().toISOString(),
     };
     setMessages((prev) => [...prev, optimistic]);
@@ -288,7 +313,11 @@ export function OverviewPage() {
     try {
       const reply = await apiFetch<ChatMessage>('/api/chat', {
         method: 'POST',
-        body: JSON.stringify({ message: text, attachments: currentAttachments }),
+        body: JSON.stringify({
+          message: text,
+          modelKey: selectedModelKey,
+          attachmentIds: currentDocs.map((d) => d.id),
+        }),
       });
       setMessages((prev) => [...prev, reply]);
       speakText(reply.content);
@@ -299,7 +328,7 @@ export function OverviewPage() {
         {
           id: `err_${Date.now()}`,
           role: 'assistant',
-          content: `Error al responder: ${(err as Error).message}`,
+          content: `Error: ${(err as Error).message}`,
           created_at: new Date().toISOString(),
         },
       ]);
@@ -325,7 +354,7 @@ export function OverviewPage() {
             Hola, Christopher
           </h1>
           <p className="text-xs text-zinc-400 mt-0.5">
-            Tu centro de mando personal — enfócate en 3 cosas hoy y deja que Orquesta coordine el resto.
+            Harmon tiene control real sobre tus tareas, finanzas, proyectos y memoria en Orquesta.
           </p>
         </div>
         <Link
@@ -338,42 +367,97 @@ export function OverviewPage() {
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {/* Left: Principal Agent Chat (7 cols) */}
-        <section className="lg:col-span-7 flex flex-col glass-card rounded-2xl overflow-hidden min-h-[520px] max-h-[calc(100vh-11rem)]">
-          <div className="px-5 py-3.5 border-b border-white/[0.06] flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <img src="/icon.svg" alt="Agente" className="w-8 h-8 rounded-lg ring-1 ring-white/15" />
+        {/* Left: Harmon Chat (7 cols) */}
+        <section className="lg:col-span-7 flex flex-col glass-card rounded-2xl overflow-hidden min-h-[540px] max-h-[calc(100vh-11rem)]">
+          {/* Chat Header: Harmon + Model Picker + Archive + History + Mute */}
+          <div className="px-4 py-3 border-b border-white/[0.06] flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <img src="/icon.svg" alt="Harmon" className="w-8 h-8 rounded-lg ring-1 ring-white/15" />
               <div>
-                <div className="text-sm font-semibold text-white">Agente Principal · Orquesta</div>
+                <div className="text-sm font-semibold text-white">Harmon</div>
                 <div className="text-[11px] text-zinc-400 flex items-center gap-1.5">
                   <Brain className="w-3 h-3 text-cyan-400" />
-                  {memoryCount} memorias activas · Modo Rápido ($0)
+                  {memoryCount} memorias activas
                 </div>
               </div>
             </div>
-            <button
-              onClick={toggleVoiceReply}
-              title={voiceReply ? 'Silenciar voz inmediatamente' : 'Activar lectura en voz alta'}
-              className={`px-2.5 py-1.5 rounded-lg border text-xs flex items-center gap-1.5 transition-colors ${
-                voiceReply
-                  ? 'bg-indigo-500/20 border-indigo-400/40 text-indigo-200'
-                  : 'bg-white/[0.03] border-white/[0.08] text-zinc-400 hover:text-white'
-              }`}
-            >
-              {voiceReply ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
-              <span className="hidden sm:inline">{voiceReply ? 'Voz ON' : 'Silenciado'}</span>
-            </button>
+
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {/* Antigravity-style Model Selector */}
+              <div className="flex items-center gap-1 bg-white/[0.04] border border-white/[0.08] rounded-lg px-2 py-1">
+                <Cpu className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                <select
+                  value={selectedModelKey}
+                  onChange={(e) => handleModelChange(e.target.value)}
+                  className="bg-transparent text-[11px] text-zinc-200 focus:outline-none cursor-pointer max-w-[140px]"
+                  title="Elegir modelo de IA"
+                >
+                  {models.map((m) => (
+                    <option key={m.key} value={m.key} disabled={!m.available} className="bg-zinc-900 text-zinc-100">
+                      {m.label} {m.available ? (m.tier === 'FREE' ? '($0)' : '(Pago)') : '(sin key)'}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <button
+                onClick={openHistory}
+                title="Ver conversaciones archivadas"
+                className="px-2 py-1.5 rounded-lg bg-white/[0.04] border border-white/[0.08] text-zinc-400 hover:text-white text-[11px] flex items-center gap-1"
+              >
+                <History className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">{archivedCount}</span>
+              </button>
+
+              <button
+                onClick={handleArchiveChat}
+                disabled={messages.length === 0}
+                title="Limpiar pantalla (guarda el chat en el historial)"
+                className="px-2 py-1.5 rounded-lg bg-white/[0.04] border border-white/[0.08] text-zinc-400 hover:text-white disabled:opacity-30 text-[11px] flex items-center gap-1"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Nuevo</span>
+              </button>
+
+              <button
+                onClick={toggleVoiceReply}
+                title={voiceReply ? 'Silenciar voz al instante' : 'Activar voz'}
+                className={`p-1.5 rounded-lg border transition-colors ${
+                  voiceReply
+                    ? 'bg-indigo-500/20 border-indigo-400/40 text-indigo-200'
+                    : 'bg-white/[0.04] border-white/[0.08] text-zinc-400 hover:text-white'
+                }`}
+              >
+                {voiceReply ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+              </button>
+            </div>
           </div>
 
+          {/* Messages */}
           <div className="flex-1 overflow-y-auto p-5 space-y-4">
             {messages.length === 0 && (
               <div className="text-center py-8 space-y-3">
                 <p className="text-sm text-zinc-200 font-medium">
-                  ¿En qué nos enfocamos hoy, Christopher?
+                  Hola Christopher, soy Harmon.
                 </p>
                 <p className="text-xs text-zinc-400 max-w-md mx-auto">
-                  Pídeme completar tareas, abonar deudas, adjunta tu temario de Medicina Interna con el clip 📎 o dicta con el micrófono.
+                  Puedo completar tus tareas de Foco de Hoy, descontar abonos de tus deudas en CLP, crear proyectos y leer tus PDFs.
                 </p>
+                <div className="flex flex-wrap justify-center gap-2 pt-2">
+                  {[
+                    '¿Qué tengo pendiente hoy?',
+                    '¿Cuánto debo en total en CLP?',
+                    'Dame un micro-paso de 5 min para estudiar Medicina Interna',
+                  ].map((prompt) => (
+                    <button
+                      key={prompt}
+                      onClick={(e) => handleSend(e, prompt)}
+                      className="text-xs px-3 py-1.5 rounded-full bg-white/[0.05] hover:bg-white/[0.1] text-zinc-200 border border-white/[0.08] transition-colors"
+                    >
+                      {prompt}
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
 
@@ -420,29 +504,32 @@ export function OverviewPage() {
             {sending && (
               <div className="flex items-center gap-2 text-xs text-zinc-400">
                 <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-400" />
-                Respondiendo...
+                Harmon está ejecutando...
               </div>
             )}
             <div ref={chatEndRef} />
           </div>
 
-          {micNotice && (
-            <div className="px-4 py-1.5 bg-amber-500/10 border-t border-amber-500/20 text-[11px] text-amber-300">
-              {micNotice}
+          {statusNotice && (
+            <div className="px-4 py-1.5 bg-amber-500/10 border-t border-amber-500/20 text-[11px] text-amber-300 flex items-center justify-between">
+              <span>{statusNotice}</span>
+              <button onClick={() => setStatusNotice('')} className="hover:text-white">
+                <X className="w-3 h-3" />
+              </button>
             </div>
           )}
 
-          {attachments.length > 0 && (
+          {uploadedDocs.length > 0 && (
             <div className="px-3.5 pt-2.5 flex flex-wrap gap-1.5 border-t border-white/[0.06] bg-zinc-950/60">
-              {attachments.map((att, idx) => (
+              {uploadedDocs.map((doc) => (
                 <span
-                  key={idx}
-                  className="inline-flex items-center gap-1.5 text-[11px] px-2.5 py-1 rounded-lg bg-indigo-500/15 text-indigo-200 border border-indigo-400/30"
+                  key={doc.id}
+                  className="inline-flex items-center gap-1.5 text-[11px] px-2.5 py-1 rounded-lg bg-emerald-500/15 text-emerald-200 border border-emerald-500/30"
                 >
-                  📎 {att.name}
+                  📎 {doc.name} ({doc.charCount.toLocaleString('es-CL')} car.)
                   <button
                     type="button"
-                    onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                    onClick={() => setUploadedDocs((prev) => prev.filter((d) => d.id !== doc.id))}
                     className="hover:text-white"
                   >
                     <X className="w-3 h-3" />
@@ -460,40 +547,54 @@ export function OverviewPage() {
               ref={fileInputRef}
               type="file"
               multiple
-              accept=".txt,.md,.csv,.json,.pdf,.doc,.docx,image/*"
+              accept=".pdf,.txt,.md,.csv,.json,.doc,.docx"
               onChange={handleFileSelect}
               className="hidden"
             />
             <button
               type="button"
+              disabled={uploading}
               onClick={() => fileInputRef.current?.click()}
-              title="Adjuntar archivo (temario, apuntes, PDF/TXT)"
+              title="Adjuntar PDF / documento (se lee en Cloudflare y se guarda en memoria)"
               className="p-2.5 rounded-xl bg-white/[0.04] border border-white/[0.08] text-zinc-400 hover:text-white transition-colors"
             >
-              <Paperclip className="w-4 h-4" />
+              {uploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Paperclip className="w-4 h-4" />}
             </button>
             <button
               type="button"
-              onClick={toggleVoiceInput}
-              title={listening ? 'Detener dictado' : 'Dictar por micrófono'}
+              disabled={transcribing}
+              onClick={toggleRecording}
+              title={recording ? 'Detener grabación y transcribir' : 'Grabar voz (Whisper Cloudflare $0)'}
               className={`p-2.5 rounded-xl border transition-colors ${
-                listening
-                  ? 'bg-rose-500/20 border-rose-500/50 text-rose-300 animate-pulse'
+                recording
+                  ? 'bg-rose-500/25 border-rose-500/60 text-rose-200 animate-pulse'
                   : 'bg-white/[0.04] border-white/[0.08] text-zinc-400 hover:text-white'
               }`}
             >
-              {listening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+              {transcribing ? (
+                <Loader2 className="w-4 h-4 animate-spin text-indigo-300" />
+              ) : recording ? (
+                <Square className="w-4 h-4" />
+              ) : (
+                <Mic className="w-4 h-4" />
+              )}
             </button>
             <input
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder={listening ? 'Escuchando... habla ahora' : 'Escribe, dicta o adjunta un archivo...'}
+              placeholder={
+                recording
+                  ? 'Grabando... presiona el cuadrado para transcribir'
+                  : transcribing
+                  ? 'Transcribiendo con Whisper...'
+                  : 'Habla con Harmon...'
+              }
               className="flex-1 bg-transparent px-2 py-2 text-sm text-white placeholder:text-zinc-500 focus:outline-none"
             />
             <button
               type="submit"
-              disabled={sending || (!input.trim() && attachments.length === 0)}
+              disabled={sending || uploading || (!input.trim() && uploadedDocs.length === 0)}
               className="p-2.5 rounded-xl bg-white hover:bg-zinc-200 disabled:opacity-30 text-zinc-950 transition-colors"
             >
               <Send className="w-4 h-4" />
@@ -501,9 +602,9 @@ export function OverviewPage() {
           </form>
         </section>
 
-        {/* Right: 4 Clickable Summary Cards (5 cols) */}
+        {/* Right: Exact order requested — 1. Foco de Hoy, 2. Correos, 3. Proyectos, 4. Finanzas */}
         <aside className="lg:col-span-5 space-y-4">
-          {/* Card 1: Foco de Hoy */}
+          {/* 1. Foco de Hoy */}
           <div className="glass-card rounded-2xl p-4">
             <div className="flex items-center justify-between mb-3">
               <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-300 flex items-center gap-2">
@@ -515,7 +616,7 @@ export function OverviewPage() {
               </Link>
             </div>
             {focusTasks.length === 0 ? (
-              <p className="text-xs text-zinc-500">Sin pendientes urgentes.</p>
+              <p className="text-xs text-zinc-500">Sin pendientes urgentes. ¡Todo al día!</p>
             ) : (
               <ul className="space-y-2">
                 {focusTasks.map((t) => (
@@ -541,64 +642,7 @@ export function OverviewPage() {
             )}
           </div>
 
-          {/* Card 2: Finanzas CLP */}
-          <Link
-            to="/finances"
-            className="block glass-card rounded-2xl p-4 hover:border-white/20 transition-colors"
-          >
-            <div className="flex items-center justify-between mb-2.5">
-              <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-300 flex items-center gap-2">
-                <Wallet className="w-4 h-4 text-emerald-400" />
-                Finanzas (CLP)
-              </h2>
-              <span className="text-xs text-zinc-400 flex items-center gap-1">
-                Detalle <ArrowRight className="w-3 h-3" />
-              </span>
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div className="p-2.5 rounded-xl bg-white/[0.03] border border-white/[0.06]">
-                <div className="text-[10px] text-zinc-400 uppercase">Deudas Activas</div>
-                <div className="text-base font-semibold text-rose-300 mt-0.5">
-                  ${financeSummary.total_active_debt_clp.toLocaleString('es-CL')}
-                </div>
-              </div>
-              <div className="p-2.5 rounded-xl bg-white/[0.03] border border-white/[0.06]">
-                <div className="text-[10px] text-zinc-400 uppercase">Ingreso Mes Est.</div>
-                <div className="text-base font-semibold text-emerald-300 mt-0.5">
-                  ${financeSummary.estimated_monthly_income_clp.toLocaleString('es-CL')}
-                </div>
-              </div>
-            </div>
-          </Link>
-
-          {/* Card 3: Proyectos */}
-          <div className="glass-card rounded-2xl p-4">
-            <div className="flex items-center justify-between mb-2.5">
-              <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-300 flex items-center gap-2">
-                <Workflow className="w-4 h-4 text-indigo-400" />
-                Proyectos (Flujos n8n)
-              </h2>
-              <Link to="/projects" className="text-xs text-zinc-400 hover:text-white flex items-center gap-1">
-                Todos <ArrowRight className="w-3 h-3" />
-              </Link>
-            </div>
-            <div className="space-y-1.5">
-              {projects.map((p) => (
-                <Link
-                  key={p.id}
-                  to={`/projects/${p.id}`}
-                  className="flex items-center justify-between px-3 py-2 rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.06] transition-colors group"
-                >
-                  <span className="text-xs font-medium text-zinc-100 truncate pr-2">{p.name}</span>
-                  <span className="text-[11px] text-indigo-300 shrink-0 group-hover:translate-x-0.5 transition-transform">
-                    Flujo →
-                  </span>
-                </Link>
-              ))}
-            </div>
-          </div>
-
-          {/* Card 4: Correos */}
+          {/* 2. Correos */}
           <div className="glass-card rounded-2xl p-4">
             <div className="flex items-center justify-between mb-2">
               <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-300 flex items-center gap-2">
@@ -628,8 +672,98 @@ export function OverviewPage() {
               </div>
             )}
           </div>
+
+          {/* 3. Proyectos */}
+          <div className="glass-card rounded-2xl p-4">
+            <div className="flex items-center justify-between mb-2.5">
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-300 flex items-center gap-2">
+                <Workflow className="w-4 h-4 text-indigo-400" />
+                Proyectos (Flujos n8n)
+              </h2>
+              <Link to="/projects" className="text-xs text-zinc-400 hover:text-white flex items-center gap-1">
+                Todos <ArrowRight className="w-3 h-3" />
+              </Link>
+            </div>
+            <div className="space-y-1.5">
+              {projects.map((p) => (
+                <Link
+                  key={p.id}
+                  to={`/projects/${p.id}`}
+                  className="flex items-center justify-between px-3 py-2 rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.06] transition-colors group"
+                >
+                  <span className="text-xs font-medium text-zinc-100 truncate pr-2">{p.name}</span>
+                  <span className="text-[11px] text-indigo-300 shrink-0 group-hover:translate-x-0.5 transition-transform">
+                    Flujo →
+                  </span>
+                </Link>
+              ))}
+            </div>
+          </div>
+
+          {/* 4. Finanzas */}
+          <Link
+            to="/finances"
+            className="block glass-card rounded-2xl p-4 hover:border-white/20 transition-colors"
+          >
+            <div className="flex items-center justify-between mb-2.5">
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-300 flex items-center gap-2">
+                <Wallet className="w-4 h-4 text-emerald-400" />
+                Finanzas (CLP)
+              </h2>
+              <span className="text-xs text-zinc-400 flex items-center gap-1">
+                Detalle <ArrowRight className="w-3 h-3" />
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="p-2.5 rounded-xl bg-white/[0.03] border border-white/[0.06]">
+                <div className="text-[10px] text-zinc-400 uppercase">Deudas Activas</div>
+                <div className="text-base font-semibold text-rose-300 mt-0.5">
+                  ${financeSummary.total_active_debt_clp.toLocaleString('es-CL')}
+                </div>
+              </div>
+              <div className="p-2.5 rounded-xl bg-white/[0.03] border border-white/[0.06]">
+                <div className="text-[10px] text-zinc-400 uppercase">Ingreso Mes Est.</div>
+                <div className="text-base font-semibold text-emerald-300 mt-0.5">
+                  ${financeSummary.estimated_monthly_income_clp.toLocaleString('es-CL')}
+                </div>
+              </div>
+            </div>
+          </Link>
         </aside>
       </div>
+
+      {/* Archived Chat History Modal */}
+      {showHistory && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-2xl max-h-[80vh] glass-card rounded-2xl flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-white/10 flex items-center justify-between">
+              <div className="text-sm font-semibold text-white flex items-center gap-2">
+                <History className="w-4 h-4 text-indigo-400" />
+                Historial de Conversaciones con Harmon ({archivedMessages.length})
+              </div>
+              <button onClick={() => setShowHistory(false)} className="text-zinc-400 hover:text-white">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-5 space-y-3">
+              {archivedMessages.length === 0 ? (
+                <p className="text-xs text-zinc-500 text-center py-8">
+                  Aún no tienes conversaciones archivadas.
+                </p>
+              ) : (
+                archivedMessages.map((m) => (
+                  <div key={m.id} className="p-3 rounded-xl bg-white/[0.03] border border-white/[0.06]">
+                    <div className="text-[10px] uppercase text-zinc-500 mb-1">
+                      {m.role === 'user' ? 'Christopher' : 'Harmon'} · {new Date(m.created_at).toLocaleString('es-CL')}
+                    </div>
+                    <div className="text-xs text-zinc-200 whitespace-pre-wrap">{m.content}</div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

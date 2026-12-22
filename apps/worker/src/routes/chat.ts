@@ -2,44 +2,248 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import type { Env } from '../types/env';
 import { newId, nowIso } from '../lib/ids';
-import { callTier0Llm, type LlmMessage } from '../lib/llm';
 import { recordAudit } from '../lib/audit';
+import {
+  callModel,
+  DEFAULT_MODEL_KEY,
+  extractJsonObject,
+  getModelOption,
+  isModelAvailable,
+  MODEL_OPTIONS,
+} from '../lib/models';
+import {
+  detectFallbackActions,
+  executeHarmonActions,
+  type FinanceCtx,
+  type HarmonAction,
+  type TaskCtx,
+} from '../engine/harmon-actions';
 
 export const chatRouter = new Hono<{ Bindings: Env }>();
 
-const AttachmentSchema = z.object({
-  name: z.string().min(1).max(200),
-  mimeType: z.string().max(120).optional().default('text/plain'),
-  textContent: z.string().max(50000).optional().default(''),
-});
-
 const SendChatSchema = z.object({
   message: z.string().max(6000).optional().default(''),
-  attachments: z.array(AttachmentSchema).max(3).optional().default([]),
+  modelKey: z.string().optional(),
+  attachmentIds: z.array(z.string()).max(3).optional().default([]),
 });
 
-interface ExecutedAction {
-  type:
-    | 'CREATE_PERSONAL_TASK'
-    | 'COMPLETE_PERSONAL_TASK'
-    | 'CREATE_PROJECT'
-    | 'SAVE_MEMORY'
-    | 'RECORD_FINANCE'
-    | 'PAY_DEBT';
-  label: string;
-  resourceId: string;
-}
+const HARMON_RESPONSE_SCHEMA: Record<string, unknown> = {
+  type: 'object',
+  properties: {
+    reply: { type: 'string' },
+    actions: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          type: {
+            type: 'string',
+            enum: [
+              'COMPLETE_TASK',
+              'MOVE_TASK_TO_FOCUS',
+              'CREATE_TASK',
+              'PAY_DEBT',
+              'RECORD_FINANCE',
+              'UPDATE_FINANCE_AMOUNT',
+              'CREATE_PROJECT',
+              'SAVE_MEMORY',
+            ],
+          },
+          id: { type: 'string' },
+          title: { type: 'string' },
+          bucket: { type: 'string', enum: ['TODAY_FOCUS', 'INBOX'] },
+          micro_step: { type: 'string' },
+          amount_clp: { type: 'number' },
+          entry_type: { type: 'string', enum: ['INCOME', 'EXPENSE', 'DEBT'] },
+          counterparty: { type: 'string' },
+          recurrence: { type: 'string', enum: ['ONCE', 'WEEKLY', 'MONTHLY'] },
+          name: { type: 'string' },
+          objective: { type: 'string' },
+          content: { type: 'string' },
+        },
+        required: ['type'],
+      },
+    },
+  },
+  required: ['reply', 'actions'],
+};
+
+chatRouter.get('/models', (c) => {
+  const models = MODEL_OPTIONS.map((m) => ({
+    key: m.key,
+    label: m.label,
+    provider: m.provider,
+    tier: m.tier,
+    speed: m.speed,
+    description: m.description,
+    available: isModelAvailable(c.env, m),
+  }));
+  return c.json({ defaultModelKey: DEFAULT_MODEL_KEY, models });
+});
 
 chatRouter.get('/', async (c) => {
-  const { results: messages } = await c.env.DB.prepare(
-    `SELECT * FROM (SELECT * FROM chat_messages ORDER BY created_at DESC LIMIT 40) ORDER BY created_at ASC`
-  ).all();
+  const [visibleRes, archivedCountRes, memoriesRes] = await Promise.all([
+    c.env.DB.prepare(
+      `SELECT * FROM (SELECT * FROM chat_messages WHERE archived = 0 ORDER BY created_at DESC LIMIT 40) ORDER BY created_at ASC`
+    ).all(),
+    c.env.DB.prepare(`SELECT COUNT(*) AS count FROM chat_messages WHERE archived = 1`).first<{
+      count: number;
+    }>(),
+    c.env.DB.prepare(
+      `SELECT id, scope, title, content, tags, updated_at FROM knowledge_items ORDER BY updated_at DESC LIMIT 15`
+    ).all(),
+  ]);
 
-  const { results: memories } = await c.env.DB.prepare(
-    `SELECT id, scope, title, content, updated_at FROM knowledge_items ORDER BY updated_at DESC LIMIT 12`
-  ).all();
+  return c.json({
+    messages: visibleRes.results,
+    archived_count: archivedCountRes?.count ?? 0,
+    memories: memoriesRes.results,
+  });
+});
 
-  return c.json({ messages, memories });
+chatRouter.get('/history', async (c) => {
+  const { results } = await c.env.DB.prepare(
+    `SELECT * FROM chat_messages WHERE archived = 1 ORDER BY created_at DESC LIMIT 100`
+  ).all();
+  return c.json({ messages: results });
+});
+
+/**
+ * Clears the visible chat screen WITHOUT deleting history (marks archived = 1).
+ */
+chatRouter.post('/archive', async (c) => {
+  const res = await c.env.DB.prepare(`UPDATE chat_messages SET archived = 1 WHERE archived = 0`).run();
+  return c.json({ archived: true, count: res.meta.changes ?? 0 });
+});
+
+/**
+ * Real server-side document upload (PDF, DOCX, TXT, MD, CSV, JSON) using Cloudflare Workers AI `toMarkdown`.
+ * Stores extracted text immediately in D1 `knowledge_items` so Harmon actually reads and remembers it!
+ */
+chatRouter.post('/upload', async (c) => {
+  const form = await c.req.formData().catch(() => null);
+  const rawField = form?.get('file') as unknown;
+  if (!rawField || typeof rawField === 'string') {
+    return c.json({ error: 'Se requiere un archivo en el campo "file".' }, 400);
+  }
+  const file = rawField as File;
+
+  const name = file.name || 'documento.txt';
+  const mimeType = file.type || 'application/octet-stream';
+  let extractedText = '';
+
+  const isPlainText =
+    mimeType.startsWith('text/') || /\.(txt|md|csv|json|ts|tsx|js|html|css)$/i.test(name);
+
+  if (isPlainText) {
+    extractedText = (await file.text()).trim();
+  } else {
+    // Use Cloudflare Workers AI native toMarkdown() for PDFs, DOCX, XLSX, etc.
+    try {
+      const ai = c.env.AI as unknown as {
+        toMarkdown?: (
+          docs: Array<{ name: string; blob: Blob }>
+        ) => Promise<Array<{ data?: string; error?: string }>>;
+      };
+      if (typeof ai.toMarkdown === 'function') {
+        const converted = await ai.toMarkdown([{ name, blob: file }]);
+        const md = converted?.[0]?.data?.trim() ?? '';
+        if (md.length > 0) extractedText = md;
+      }
+    } catch (err) {
+      console.error('toMarkdown failed:', err);
+    }
+
+    if (!extractedText) {
+      const raw = await file.text().catch(() => '');
+      const clean = raw
+        .replace(/[^\x20-\x7E\u00C0-\u024F\n\r\t]/g, ' ')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
+      extractedText =
+        clean.length > 100
+          ? clean
+          : `Archivo "${name}" (${Math.round(file.size / 1024)} KB) recibido, pero es un archivo escaneado o binario sin capa de texto.`;
+    }
+  }
+
+  const now = nowIso();
+  const knwId = newId('knw');
+  const storedContent = extractedText.slice(0, 30000);
+
+  await c.env.DB.prepare(
+    `INSERT INTO knowledge_items (id, scope, title, content, tags, created_at, updated_at)
+     VALUES (?, 'ORGANIZATIONAL', ?, ?, 'attachment,upload', ?, ?)`
+  )
+    .bind(knwId, `Documento: ${name}`.slice(0, 120), storedContent, now, now)
+    .run();
+
+  return c.json(
+    {
+      id: knwId,
+      name,
+      mimeType,
+      charCount: storedContent.length,
+      preview: storedContent.slice(0, 260),
+    },
+    201
+  );
+});
+
+/**
+ * Server-side voice transcription using Cloudflare Workers AI Whisper ($0 free tier).
+ * Works on every browser & embedded webview without relying on Google Web Speech servers!
+ */
+chatRouter.post('/transcribe', async (c) => {
+  const form = await c.req.formData().catch(() => null);
+  const rawAudio = form?.get('audio') as unknown;
+  if (!rawAudio || typeof rawAudio === 'string') {
+    return c.json({ error: 'Se requiere un audio en el campo "audio".' }, 400);
+  }
+  const audio = rawAudio as File;
+
+  const bytes = new Uint8Array(await audio.arrayBuffer());
+  if (bytes.byteLength === 0) {
+    return c.json({ error: 'Audio vacío.' }, 400);
+  }
+
+  const ai = c.env.AI as unknown as {
+    run: (model: string, input: Record<string, unknown>) => Promise<{ text?: string }>;
+  };
+
+  let text = '';
+  let lastErr: Error | null = null;
+
+  // Try whisper-large-v3-turbo (base64) first, fallback to @cf/openai/whisper (uint8 array)
+  try {
+    let binary = '';
+    const chunkSize = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+    }
+    const base64 = btoa(binary);
+    const res = await ai.run('@cf/openai/whisper-large-v3-turbo', {
+      audio: base64,
+      language: 'es',
+    });
+    text = (res?.text ?? '').trim();
+  } catch (err) {
+    lastErr = err as Error;
+    try {
+      const res = await ai.run('@cf/openai/whisper', {
+        audio: [...bytes],
+      });
+      text = (res?.text ?? '').trim();
+    } catch (err2) {
+      lastErr = err2 as Error;
+    }
+  }
+
+  if (!text && lastErr) {
+    return c.json({ error: `No se pudo transcribir el audio: ${lastErr.message}` }, 500);
+  }
+
+  return c.json({ text });
 });
 
 chatRouter.post('/', async (c) => {
@@ -50,59 +254,50 @@ chatRouter.post('/', async (c) => {
   }
 
   const userText = parsed.data.message.trim();
-  const attachments = parsed.data.attachments;
-  if (!userText && attachments.length === 0) {
-    return c.json({ error: 'Message or attachment is required' }, 400);
+  const attachmentIds = parsed.data.attachmentIds;
+  if (!userText && attachmentIds.length === 0) {
+    return c.json({ error: 'Escribe un mensaje o adjunta un archivo.' }, 400);
+  }
+
+  const selectedModel = getModelOption(parsed.data.modelKey ?? DEFAULT_MODEL_KEY);
+  if (!isModelAvailable(c.env, selectedModel)) {
+    return c.json(
+      { error: `El modelo "${selectedModel.label}" requiere configurar su API key (${selectedModel.secret}) en Cloudflare Secrets.` },
+      400
+    );
   }
 
   const now = nowIso();
   const userMsgId = newId('msg');
-  const executedActions: ExecutedAction[] = [];
 
-  // Persist any uploaded text attachments into organizational memory (knowledge_items)
-  const attachmentSnippets: string[] = [];
-  for (const att of attachments) {
-    const cleanText = att.textContent.trim();
-    if (cleanText) {
-      const knwId = newId('knw');
-      await c.env.DB.prepare(
-        `INSERT INTO knowledge_items (id, scope, title, content, tags, created_at, updated_at)
-         VALUES (?, 'ORGANIZATIONAL', ?, ?, 'attachment,upload', ?, ?)`
-      )
-        .bind(knwId, `Archivo adjunto: ${att.name}`.slice(0, 120), cleanText.slice(0, 12000), now, now)
-        .run();
-      executedActions.push({
-        type: 'SAVE_MEMORY',
-        label: `Archivo guardado en memoria: ${att.name}`,
-        resourceId: knwId,
-      });
-      attachmentSnippets.push(`[Archivo adjunto "${att.name}"]:\n${cleanText.slice(0, 3500)}`);
-    } else {
-      attachmentSnippets.push(`[Archivo adjunto "${att.name}" (${att.mimeType}) — sin texto extraíble]`);
-    }
+  // Load any freshly attached documents from knowledge_items
+  const attachedDocs: Array<{ id: string; title: string; content: string }> = [];
+  for (const attId of attachmentIds) {
+    const doc = await c.env.DB.prepare(`SELECT id, title, content FROM knowledge_items WHERE id = ?`)
+      .bind(attId)
+      .first<{ id: string; title: string; content: string }>();
+    if (doc) attachedDocs.push(doc);
   }
 
-  const storedUserContent = [
-    userText,
-    attachments.length > 0 ? `📎 Adjuntos: ${attachments.map((a) => a.name).join(', ')}` : '',
-  ]
-    .filter(Boolean)
-    .join('\n');
-
+  const storedUserContent = userText || `Analiza los documentos adjuntos: ${attachedDocs.map((d) => d.title).join(', ')}`;
   await c.env.DB.prepare(
-    `INSERT INTO chat_messages (id, role, content, created_at) VALUES (?, 'user', ?, ?)`
+    `INSERT INTO chat_messages (id, role, content, attachments_json, archived, created_at) VALUES (?, 'user', ?, ?, 0, ?)`
   )
-    .bind(userMsgId, storedUserContent, now)
+    .bind(
+      userMsgId,
+      storedUserContent,
+      JSON.stringify(attachedDocs.map((d) => ({ id: d.id, title: d.title }))),
+      now
+    )
     .run();
 
-  // Gather compact situational context WITH IDs so the agent can update/complete exact records
   const [recentHistory, focusTasks, urgentEmails, activeProjects, memories, finances] = await Promise.all([
     c.env.DB.prepare(
-      `SELECT role, content FROM (SELECT role, content, created_at FROM chat_messages ORDER BY created_at DESC LIMIT 8) ORDER BY created_at ASC`
+      `SELECT role, content FROM (SELECT role, content, created_at FROM chat_messages WHERE archived = 0 ORDER BY created_at DESC LIMIT 8) ORDER BY created_at ASC`
     ).all<{ role: 'user' | 'assistant'; content: string }>(),
     c.env.DB.prepare(
-      `SELECT id, title, bucket, micro_step FROM personal_tasks WHERE status = 'OPEN' ORDER BY CASE bucket WHEN 'TODAY_FOCUS' THEN 1 ELSE 2 END, priority DESC LIMIT 10`
-    ).all<{ id: string; title: string; bucket: string; micro_step: string }>(),
+      `SELECT id, title, bucket FROM personal_tasks WHERE status = 'OPEN' ORDER BY CASE bucket WHEN 'TODAY_FOCUS' THEN 1 ELSE 2 END, priority DESC LIMIT 12`
+    ).all<TaskCtx>(),
     c.env.DB.prepare(
       `SELECT provider, sender, subject, urgency FROM emails WHERE is_read = 0 ORDER BY CASE urgency WHEN 'CRITICAL' THEN 1 WHEN 'ACTION_REQUIRED' THEN 2 ELSE 3 END, received_at DESC LIMIT 4`
     ).all<{ provider: string; sender: string; subject: string; urgency: string }>(),
@@ -110,216 +305,119 @@ chatRouter.post('/', async (c) => {
       `SELECT id, name FROM projects WHERE status = 'ACTIVE' ORDER BY priority DESC LIMIT 6`
     ).all<{ id: string; name: string }>(),
     c.env.DB.prepare(
-      `SELECT title, content FROM knowledge_items ORDER BY updated_at DESC LIMIT 6`
+      `SELECT title, content FROM knowledge_items ORDER BY updated_at DESC LIMIT 8`
     ).all<{ title: string; content: string }>(),
     c.env.DB.prepare(
       `SELECT id, entry_type, title, counterparty, amount_clp, recurrence FROM personal_finances WHERE status = 'ACTIVE' ORDER BY created_at DESC LIMIT 12`
-    ).all<{ id: string; entry_type: string; title: string; counterparty: string; amount_clp: number; recurrence: string }>(),
+    ).all<FinanceCtx>(),
   ]);
 
   const contextBlock = [
-    `=== CONTEXTO DE CHRISTOPHER (ORQUESTA) ===`,
-    `TAREAS ABIERTAS (usa el id exacto para completarlas):`,
-    ...focusTasks.results.map((t) => `- [id=${t.id}] [${t.bucket}] ${t.title}`),
-    `FINANZAS ACTIVAS EN CLP (usa el id exacto para abonar o pagar deudas):`,
+    `=== ESTADO ACTUAL EN BASE DE DATOS DE ORQUESTA ===`,
+    `TAREAS ABIERTAS (${focusTasks.results.length}):`,
+    ...focusTasks.results.map((t) => `- id="${t.id}" | bucket="${t.bucket}" | titulo="${t.title}"`),
+    `FINANZAS ACTIVAS CLP (${finances.results.length}):`,
     ...finances.results.map(
-      (f) => `- [id=${f.id}] [${f.entry_type}/${f.recurrence}] ${f.title} (${f.counterparty}): $${f.amount_clp.toLocaleString('es-CL')} CLP`
+      (f) =>
+        `- id="${f.id}" | tipo="${f.entry_type}" | titulo="${f.title}" | contraparte="${f.counterparty}" | monto=${f.amount_clp} CLP | recurrencia="${f.recurrence}"`
     ),
     `CORREOS NO LEIDOS (${urgentEmails.results.length}):`,
     ...urgentEmails.results.map((e) => `- [${e.provider}/${e.urgency}] ${e.sender}: ${e.subject}`),
     `PROYECTOS ACTIVOS:`,
-    ...activeProjects.results.map((p) => `- [id=${p.id}] ${p.name}`),
+    ...activeProjects.results.map((p) => `- id="${p.id}" | nombre="${p.name}"`),
     `MEMORIA GUARDADA:`,
     ...memories.results.map((m) => `- ${m.title}: ${m.content.slice(0, 220)}`),
-    ...(attachmentSnippets.length > 0 ? [`\nCONTENIDO DE ARCHIVOS RECIEN ADJUNTOS:\n${attachmentSnippets.join('\n\n')}`] : []),
+    ...(attachedDocs.length > 0
+      ? [
+          `\nDOCUMENTOS RECIEN ADJUNTOS (YA GUARDADOS EN TU MEMORIA PERMANENTE — NO NECESITAS EMITIR SAVE_MEMORY PARA ELLOS):`,
+          ...attachedDocs.map((d) => `--- ${d.title} ---\n${d.content.slice(0, 4500)}`),
+        ]
+      : []),
   ].join('\n');
 
   const systemPrompt = [
-    `Eres el Agente Principal de Orquesta, asistente personal de Christopher Rodriguez Valdenegro.`,
-    `Llamalo Christopher. Responde en espanol claro, calido y conciso (2-3 parrafos cortos).`,
-    `TIENES BRAZOS REALES EN LA BASE DE DATOS. Cuando Christopher te diga que ya completo una tarea, que pago o abono parte de una deuda, o que quiere agregar una tarea/gasto/ingreso/proyecto/memoria, DEBES emitir el bloque <actions>[...]</actions> al final de tu respuesta.`,
-    `Acciones disponibles (JSON valido estricto dentro de <actions>...</actions>):`,
-    `1. Completar tarea existente: {"type":"COMPLETE_PERSONAL_TASK","id":"ptk_...","title":"texto aproximado"}`,
-    `2. Abonar o pagar deuda existente: {"type":"PAY_DEBT","id":"fin_...","query":"IFDP MA","amount_paid_clp":10000}`,
-    `3. Crear tarea nueva: {"type":"CREATE_PERSONAL_TASK","title":"...","bucket":"TODAY_FOCUS"|"INBOX","micro_step":"..."}`,
-    `4. Registrar ingreso/gasto/deuda nueva: {"type":"RECORD_FINANCE","entry_type":"INCOME"|"EXPENSE"|"DEBT","title":"...","counterparty":"...","amount_clp":10000,"recurrence":"ONCE"|"WEEKLY"|"MONTHLY"}`,
-    `5. Crear proyecto: {"type":"CREATE_PROJECT","name":"...","objective":"..."}`,
-    `6. Guardar memoria: {"type":"SAVE_MEMORY","title":"...","content":"..."}`,
-    `REGLA CRITICA: Si Christopher dice "ya hice X" o "pague Y de la deuda Z", NUNCA solo digas "listo" — SIEMPRE incluye el bloque <actions> para que el sistema actualice la base de datos de verdad.`,
+    `Tu nombre es Harmon. Eres el Agente Principal y Orquestador de Orquesta, el exocerebro personal de Christopher Rodriguez Valdenegro.`,
+    `Responde SIEMPRE en español claro, cálido, directo y conciso (2 a 3 párrafos cortos).`,
+    `IMPORTANTE: Tienes poder real sobre la base de datos de Orquesta. Los archivos adjuntos YA fueron guardados automáticamente en tu memoria permanente (nunca digas que no puedes guardar archivos ni emitas SAVE_MEMORY para archivos adjuntos).`,
+    `Responde SIEMPRE en formato JSON estricto con exactamente dos campos: {"reply": "tu respuesta en español limpio, SIN bloques técnicos ni JSON adentro", "actions": [...]}.`,
+    `Reglas de "actions":`,
+    `- Si Christopher dice que ya completó/revisó/hizo/envió una tarea abierta: emite {"type":"COMPLETE_TASK","id":"<id exacto>","title":"<titulo>"}.`,
+    `- Si Christopher dice que pagó o abonó una deuda: emite {"type":"PAY_DEBT","id":"<id exacto>","counterparty":"<nombre>","amount_clp":<numero>}.`,
+    `- Si pide agregar una tarea nueva: emite {"type":"CREATE_TASK","title":"...","bucket":"TODAY_FOCUS"|"INBOX","micro_step":"..."}.`,
+    `- Si pide subir una tarea existente a Foco de Hoy: emite {"type":"MOVE_TASK_TO_FOCUS","id":"<id exacto>"}.`,
+    `- Si pide registrar un gasto/ingreso/deuda nueva: emite {"type":"RECORD_FINANCE","entry_type":"EXPENSE"|"INCOME"|"DEBT","title":"...","counterparty":"...","amount_clp":<numero>,"recurrence":"ONCE"|"WEEKLY"|"MONTHLY"}.`,
+    `- Si pide crear un proyecto: emite {"type":"CREATE_PROJECT","name":"...","objective":"..."}.`,
+    `- Si no hay cambios que hacer en la base de datos, devuelve "actions": [].`,
     ``,
     contextBlock,
   ].join('\n');
 
-  const llmMessages: LlmMessage[] = [
-    { role: 'system', content: systemPrompt },
+  const llmMessages = [
+    { role: 'system' as const, content: systemPrompt },
     ...recentHistory.results.map((m) => ({
       role: m.role,
       content: m.content.slice(0, 1200),
     })),
   ];
 
-  const llm = await callTier0Llm(c.env, llmMessages, { maxTokens: 500, agentId: 'ceo', speed: 'fast' });
-  let replyText = llm.text;
+  const { text: rawOutput, durationMs } = await callModel(c.env, selectedModel, llmMessages, {
+    maxTokens: 550,
+    jsonSchema: HARMON_RESPONSE_SCHEMA,
+    agentId: 'ceo',
+  });
 
-  const actionMatch = replyText.match(/<actions>([\s\S]*?)<\/actions>/);
-  if (actionMatch) {
-    replyText = replyText.replace(/<actions>[\s\S]*?<\/actions>/, '').trim();
-    try {
-      const parsedActions = JSON.parse(actionMatch[1]) as Array<Record<string, unknown>>;
-      if (Array.isArray(parsedActions)) {
-        for (const act of parsedActions.slice(0, 6)) {
-          const type = String(act.type ?? '');
+  // Parse structured JSON response cleanly — NEVER leak raw JSON or "(actions)" to the user
+  let replyText = '';
+  let llmActions: HarmonAction[] = [];
 
-          if (type === 'COMPLETE_PERSONAL_TASK') {
-            const targetId = typeof act.id === 'string' ? act.id : '';
-            const targetTitle = typeof act.title === 'string' ? act.title.toLowerCase() : '';
-            let matched = focusTasks.results.find((t) => t.id === targetId);
-            if (!matched && targetTitle) {
-              matched = focusTasks.results.find(
-                (t) =>
-                  t.title.toLowerCase().includes(targetTitle) ||
-                  targetTitle.includes(t.title.toLowerCase())
-              );
-            }
-            if (matched) {
-              await c.env.DB.prepare(
-                `UPDATE personal_tasks SET status = 'DONE', bucket = 'DONE', completed_at = ?, updated_at = ? WHERE id = ?`
-              )
-                .bind(now, now, matched.id)
-                .run();
-              executedActions.push({
-                type: 'COMPLETE_PERSONAL_TASK',
-                label: `Tarea completada: ${matched.title}`,
-                resourceId: matched.id,
-              });
-            }
-          } else if (type === 'PAY_DEBT') {
-            const targetId = typeof act.id === 'string' ? act.id : '';
-            const query = String(act.query ?? act.title ?? act.counterparty ?? '').toLowerCase();
-            const paidAmount = Math.round(Number(act.amount_paid_clp ?? 0));
-            const activeDebts = finances.results.filter((f) => f.entry_type === 'DEBT');
-            let debt = activeDebts.find((d) => d.id === targetId);
-            if (!debt && query) {
-              debt = activeDebts.find(
-                (d) =>
-                  d.title.toLowerCase().includes(query) ||
-                  d.counterparty.toLowerCase().includes(query)
-              );
-            }
-            if (debt && paidAmount > 0) {
-              const remaining = debt.amount_clp - paidAmount;
-              if (remaining <= 0) {
-                await c.env.DB.prepare(
-                  `UPDATE personal_finances SET status = 'PAID', amount_clp = 0, notes = notes || ' | Pagada totalmente', updated_at = ? WHERE id = ?`
-                )
-                  .bind(now, debt.id)
-                  .run();
-                executedActions.push({
-                  type: 'PAY_DEBT',
-                  label: `Deuda saldada: ${debt.title}`,
-                  resourceId: debt.id,
-                });
-              } else {
-                await c.env.DB.prepare(
-                  `UPDATE personal_finances SET amount_clp = ?, notes = notes || ?, updated_at = ? WHERE id = ?`
-                )
-                  .bind(remaining, ` | Abono $${paidAmount.toLocaleString('es-CL')} CLP`, now, debt.id)
-                  .run();
-                executedActions.push({
-                  type: 'PAY_DEBT',
-                  label: `Abono $${paidAmount.toLocaleString('es-CL')} a ${debt.counterparty || debt.title} (resta $${remaining.toLocaleString('es-CL')} CLP)`,
-                  resourceId: debt.id,
-                });
-              }
-            }
-          } else if (type === 'CREATE_PERSONAL_TASK' && typeof act.title === 'string' && act.title) {
-            const id = newId('ptk');
-            const bucket = act.bucket === 'TODAY_FOCUS' ? 'TODAY_FOCUS' : 'INBOX';
-            await c.env.DB.prepare(
-              `INSERT INTO personal_tasks (id, title, micro_step, bucket, priority, source, status, created_at, updated_at)
-               VALUES (?, ?, ?, ?, 7, 'CHAT', 'OPEN', ?, ?)`
-            )
-              .bind(id, act.title.slice(0, 180), String(act.micro_step ?? '').slice(0, 240), bucket, now, now)
-              .run();
-            executedActions.push({
-              type: 'CREATE_PERSONAL_TASK',
-              label: `Tarea creada: ${act.title}`,
-              resourceId: id,
-            });
-          } else if (type === 'RECORD_FINANCE' && typeof act.title === 'string' && Number(act.amount_clp) > 0) {
-            const id = newId('fin');
-            const entryType =
-              act.entry_type === 'INCOME' || act.entry_type === 'DEBT' ? act.entry_type : 'EXPENSE';
-            const recurrence =
-              act.recurrence === 'WEEKLY' || act.recurrence === 'MONTHLY' ? act.recurrence : 'ONCE';
-            const amount = Math.round(Number(act.amount_clp));
-            await c.env.DB.prepare(
-              `INSERT INTO personal_finances (id, entry_type, title, counterparty, amount_clp, recurrence, status, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)`
-            )
-              .bind(
-                id,
-                entryType,
-                act.title.slice(0, 140),
-                String(act.counterparty ?? '').slice(0, 100),
-                amount,
-                recurrence,
-                now,
-                now
-              )
-              .run();
-            executedActions.push({
-              type: 'RECORD_FINANCE',
-              label: `${entryType}: ${act.title} ($${amount.toLocaleString('es-CL')} CLP)`,
-              resourceId: id,
-            });
-          } else if (type === 'CREATE_PROJECT' && typeof act.name === 'string' && act.name) {
-            const id = newId('prj');
-            await c.env.DB.prepare(
-              `INSERT INTO projects (id, name, objective, status, priority, owner_agent_id, created_at, updated_at)
-               VALUES (?, ?, ?, 'ACTIVE', 7, 'ceo', ?, ?)`
-            )
-              .bind(id, act.name.slice(0, 120), String(act.objective ?? act.name).slice(0, 2000), now, now)
-              .run();
-            executedActions.push({
-              type: 'CREATE_PROJECT',
-              label: `Proyecto creado: ${act.name}`,
-              resourceId: id,
-            });
-          } else if (type === 'SAVE_MEMORY' && typeof act.title === 'string' && typeof act.content === 'string') {
-            const id = newId('knw');
-            await c.env.DB.prepare(
-              `INSERT INTO knowledge_items (id, scope, title, content, tags, created_at, updated_at)
-               VALUES (?, 'ORGANIZATIONAL', ?, ?, 'chat,memory', ?, ?)`
-            )
-              .bind(id, act.title.slice(0, 120), act.content.slice(0, 1500), now, now)
-              .run();
-            executedActions.push({
-              type: 'SAVE_MEMORY',
-              label: `Memoria guardada: ${act.title}`,
-              resourceId: id,
-            });
-          }
-        }
-      }
-    } catch {
-      // Ignore malformed JSON gracefully
+  const parsedJson = extractJsonObject(rawOutput);
+  if (parsedJson && typeof parsedJson.reply === 'string') {
+    replyText = parsedJson.reply.trim();
+    if (Array.isArray(parsedJson.actions)) {
+      llmActions = parsedJson.actions as HarmonAction[];
     }
+  } else {
+    // Strip any accidental (actions) or <actions> text if a model ignored json_schema
+    replyText = rawOutput
+      .replace(/<actions>[\s\S]*?<\/actions>/gi, '')
+      .replace(/\(actions\)[\s\S]*$/gi, '')
+      .trim();
   }
+
+  // Combine LLM actions + deterministic safety net so tasks & debts ALWAYS update reliably
+  const fallbackActions = detectFallbackActions(storedUserContent, focusTasks.results, finances.results);
+  const combinedActions = [...llmActions, ...fallbackActions];
+
+  const executedActions = await executeHarmonActions(
+    c.env.DB,
+    combinedActions,
+    {
+      tasks: focusTasks.results,
+      finances: finances.results,
+      userMessage: storedUserContent,
+    },
+    now
+  );
 
   const assistantMsgId = newId('msg');
   const replyNow = nowIso();
   await c.env.DB.prepare(
-    `INSERT INTO chat_messages (id, role, content, actions_json, model, created_at) VALUES (?, 'assistant', ?, ?, ?, ?)`
+    `INSERT INTO chat_messages (id, role, content, actions_json, model, archived, created_at) VALUES (?, 'assistant', ?, ?, ?, 0, ?)`
   )
-    .bind(assistantMsgId, replyText, JSON.stringify(executedActions), `${llm.provider}/${llm.model}`, replyNow)
+    .bind(
+      assistantMsgId,
+      replyText || 'Listo, Christopher. Actualicé tu información en Orquesta.',
+      JSON.stringify(executedActions),
+      `${selectedModel.provider}/${selectedModel.model}`,
+      replyNow
+    )
     .run();
 
   if (executedActions.length > 0) {
     await recordAudit(c.env.DB, {
       actorType: 'AGENT',
       actorId: 'ceo',
-      action: 'CHAT_ACTIONS_EXECUTED',
+      action: 'HARMON_ACTIONS_EXECUTED',
       resourceType: 'chat',
       resourceId: assistantMsgId,
       metadata: { count: executedActions.length, actions: executedActions },
@@ -329,14 +427,16 @@ chatRouter.post('/', async (c) => {
   return c.json({
     id: assistantMsgId,
     role: 'assistant',
-    content: replyText,
+    content: replyText || 'Listo, Christopher. Actualicé tu información en Orquesta.',
     actions: executedActions,
-    model: `${llm.provider}/${llm.model}`,
+    model: selectedModel.label,
+    modelKey: selectedModel.key,
+    durationMs,
     created_at: replyNow,
   });
 });
 
 chatRouter.delete('/', async (c) => {
-  await c.env.DB.prepare(`DELETE FROM chat_messages`).run();
-  return c.json({ cleared: true });
+  await c.env.DB.prepare(`UPDATE chat_messages SET archived = 1 WHERE archived = 0`).run();
+  return c.json({ archived: true });
 });
