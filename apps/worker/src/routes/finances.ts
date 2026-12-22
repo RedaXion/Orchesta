@@ -16,8 +16,12 @@ const CreateFinanceSchema = z.object({
 });
 
 const UpdateFinanceSchema = z.object({
+  title: z.string().min(2).max(160).optional(),
+  counterparty: z.string().max(120).optional(),
   status: z.enum(['ACTIVE', 'PAID', 'CANCELLED']).optional(),
-  amount_clp: z.number().int().positive().optional(),
+  amount_clp: z.number().int().min(0).optional(),
+  abono_clp: z.number().int().positive().optional(),
+  recurrence: z.enum(['ONCE', 'WEEKLY', 'MONTHLY']).optional(),
   notes: z.string().max(1000).optional(),
 });
 
@@ -103,17 +107,38 @@ financesRouter.patch('/:id', async (c) => {
   const parsed = UpdateFinanceSchema.safeParse(body);
   if (!parsed.success) return c.json({ error: 'Invalid update' }, 400);
 
+  const now = nowIso();
+
+  // Support partial debt payment (abono_clp) cleanly
+  if (parsed.data.abono_clp) {
+    const existing = await c.env.DB.prepare(
+      `SELECT amount_clp, notes FROM personal_finances WHERE id = ?`
+    )
+      .bind(id)
+      .first<{ amount_clp: number; notes: string }>();
+    if (!existing) return c.json({ error: 'Not found' }, 404);
+    const remaining = Math.max(0, existing.amount_clp - parsed.data.abono_clp);
+    const nextStatus = remaining === 0 ? 'PAID' : 'ACTIVE';
+    const nextNotes = `${existing.notes ? existing.notes + ' | ' : ''}Abono $${parsed.data.abono_clp.toLocaleString('es-CL')} CLP`;
+    await c.env.DB.prepare(
+      `UPDATE personal_finances SET amount_clp = ?, status = ?, notes = ?, updated_at = ? WHERE id = ?`
+    )
+      .bind(remaining, nextStatus, nextNotes, now, id)
+      .run();
+    return c.json({ id, amount_clp: remaining, status: nextStatus });
+  }
+
   const updates: string[] = [];
   const binds: unknown[] = [];
   for (const [k, v] of Object.entries(parsed.data)) {
-    if (v !== undefined) {
+    if (v !== undefined && k !== 'abono_clp') {
       updates.push(`${k} = ?`);
       binds.push(v);
     }
   }
   if (updates.length === 0) return c.json({ error: 'No changes' }, 400);
   updates.push('updated_at = ?');
-  binds.push(nowIso(), id);
+  binds.push(now, id);
 
   const res = await c.env.DB.prepare(`UPDATE personal_finances SET ${updates.join(', ')} WHERE id = ?`)
     .bind(...binds)
