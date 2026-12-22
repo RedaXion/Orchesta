@@ -378,7 +378,7 @@ export function OverviewPage() {
           {/* Chat Header: Harmon + Model Picker + Archive + History + Mute */}
           <div className="px-4 py-3 border-b border-white/[0.06] flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
-              <img src="/icon.svg" alt="Harmon" className="w-8 h-8 rounded-lg ring-1 ring-white/15" />
+              <img src="/logo.jpg" alt="Harmon" className="w-8 h-8 rounded-lg object-cover ring-1 ring-white/15" />
               <div>
                 <div className="text-sm font-semibold text-white">Harmon</div>
                 <div className="text-[11px] text-zinc-400 flex items-center gap-1.5">

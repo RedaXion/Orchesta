@@ -32,8 +32,11 @@ export function InboxPage() {
   const apiBase = getApiBaseUrl();
 
   const gmailAppsScript = `function syncGmailToOrquesta() {
-  const API_URL = "${apiBase}/api/inbox/sync-batch";
+  const API_BASE = "${apiBase}/api/inbox";
   const ADMIN_KEY = "PEGA_AQUI_TU_ADMIN_API_KEY";
+  const headers = { Authorization: "Bearer " + ADMIN_KEY };
+
+  // 1. Subir correos nuevos de Gmail -> Orquesta
   const threads = GmailApp.search("in:inbox -category:promotions -category:social newer_than:2d", 0, 10);
   const emails = [];
   for (const t of threads) {
@@ -49,13 +52,41 @@ export function InboxPage() {
       received_at: m.getDate().toISOString()
     });
   }
-  if (emails.length === 0) return;
-  UrlFetchApp.fetch(API_URL, {
-    method: "post",
-    contentType: "application/json",
-    headers: { Authorization: "Bearer " + ADMIN_KEY },
-    payload: JSON.stringify({ emails })
-  });
+  if (emails.length > 0) {
+    UrlFetchApp.fetch(API_BASE + "/sync-batch", {
+      method: "post", contentType: "application/json", headers,
+      payload: JSON.stringify({ emails })
+    });
+  }
+
+  // 2. Ejecutar acciones de Harmon en tu Gmail real (papelera, archivar, leido, borradores)
+  const pendingRes = UrlFetchApp.fetch(API_BASE + "/pending-actions?provider=GMAIL", { headers });
+  const pending = JSON.parse(pendingRes.getContentText()).actions || [];
+  for (const act of pending) {
+    try {
+      const msgId = (act.external_id || "").replace(/^gmail_/, "");
+      if (act.action_type === "CREATE_DRAFT") {
+        const p = JSON.parse(act.payload_json || "{}");
+        GmailApp.createDraft(p.to, p.subject, p.body);
+      } else if (msgId) {
+        const msg = GmailApp.getMessageById(msgId);
+        if (msg) {
+          if (act.action_type === "TRASH") msg.moveToTrash();
+          else if (act.action_type === "ARCHIVE") msg.getThread().moveToArchive();
+          else if (act.action_type === "MARK_READ") msg.markRead();
+        }
+      }
+      UrlFetchApp.fetch(API_BASE + "/actions/" + act.id + "/complete", {
+        method: "post", contentType: "application/json", headers,
+        payload: JSON.stringify({ status: "DONE" })
+      });
+    } catch (err) {
+      UrlFetchApp.fetch(API_BASE + "/actions/" + act.id + "/complete", {
+        method: "post", contentType: "application/json", headers,
+        payload: JSON.stringify({ status: "FAILED", error_message: String(err) })
+      });
+    }
+  }
 }`;
 
   const outlookPowerAutomateJson = `{

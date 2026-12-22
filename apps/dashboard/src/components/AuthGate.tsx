@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { Lock, Sparkles } from 'lucide-react';
+import { Lock } from 'lucide-react';
 import { apiFetch, getApiBaseUrl, setApiBaseUrl, setAuthToken } from '../lib/api';
 
 interface AuthGateProps {
@@ -36,9 +36,7 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
     <div className="min-h-screen bg-slate-950 flex items-center justify-center p-4">
       <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl p-7 shadow-2xl">
         <div className="flex items-center gap-3 mb-6">
-          <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-indigo-500 to-cyan-400 flex items-center justify-center">
-            <Sparkles className="w-5 h-5 text-slate-950" />
-          </div>
+          <img src="/logo.jpg" alt="Orquesta" className="w-10 h-10 rounded-xl object-cover ring-1 ring-white/15" />
           <div>
             <h1 className="text-lg font-semibold text-white">Orquesta</h1>
             <p className="text-xs text-zinc-400">Acceso privado al exocerebro de Christopher</p>

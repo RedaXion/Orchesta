@@ -258,3 +258,27 @@ inboxRouter.post('/:id/draft-reply', async (c) => {
   await c.env.DB.prepare(`UPDATE emails SET draft_reply = ? WHERE id = ?`).bind(llm.text, id).run();
   return c.json({ id, draft_reply: llm.text });
 });
+
+inboxRouter.get('/pending-actions', async (c) => {
+  const provider = c.req.query('provider') ?? 'GMAIL';
+  const { results } = await c.env.DB.prepare(
+    `SELECT * FROM email_actions WHERE provider = ? AND status = 'PENDING' ORDER BY created_at ASC LIMIT 20`
+  )
+    .bind(provider)
+    .all();
+  return c.json({ actions: results });
+});
+
+inboxRouter.post('/actions/:id/complete', async (c) => {
+  const id = c.req.param('id');
+  const body = await c.req
+    .json<{ status?: 'DONE' | 'FAILED'; error_message?: string }>()
+    .catch((): { status?: 'DONE' | 'FAILED'; error_message?: string } => ({}));
+  const status = body.status === 'FAILED' ? 'FAILED' : 'DONE';
+  await c.env.DB.prepare(
+    `UPDATE email_actions SET status = ?, error_message = ?, executed_at = ? WHERE id = ?`
+  )
+    .bind(status, body.error_message ?? null, nowIso(), id)
+    .run();
+  return c.json({ id, status });
+});

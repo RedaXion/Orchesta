@@ -30,7 +30,7 @@ export function Layout({ onLogout }: LayoutProps) {
       <aside className="hidden md:flex w-60 shrink-0 border-r border-white/[0.08] bg-[#0c0c0e]/90 backdrop-blur-xl flex-col justify-between">
         <div>
           <div className="px-5 py-5 border-b border-white/[0.06] flex items-center gap-3">
-            <img src="/icon.svg" alt="Orquesta" className="w-8 h-8 rounded-lg ring-1 ring-white/15" />
+            <img src="/logo.jpg" alt="Orquesta" className="w-8 h-8 rounded-lg object-cover ring-1 ring-white/15" />
             <div>
               <div className="font-semibold text-[15px] tracking-tight text-white">Orquesta</div>
               <div className="text-[11px] text-zinc-400 flex items-center gap-1.5">
@@ -80,7 +80,7 @@ export function Layout({ onLogout }: LayoutProps) {
         {/* Mobile Top Bar */}
         <header className="md:hidden px-4 py-3 border-b border-white/[0.08] bg-[#09090b]/85 backdrop-blur-xl flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5">
-            <img src="/icon.svg" alt="Orquesta" className="w-7 h-7 rounded-lg ring-1 ring-white/15" />
+            <img src="/logo.jpg" alt="Orquesta" className="w-7 h-7 rounded-lg object-cover ring-1 ring-white/15" />
             <span className="font-semibold text-sm tracking-tight text-white">Orquesta</span>
           </div>
           <button

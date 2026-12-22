@@ -138,6 +138,43 @@ export const HARMON_TOOL_DEFINITIONS = [
       required: ['title', 'content'],
     },
   },
+  {
+    name: 'search_emails',
+    description: 'Busca correos sincronizados de Gmail y Outlook por remitente, asunto o palabra clave.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Palabra clave, remitente o asunto a buscar (vacío para listar los últimos)' },
+        provider: { type: 'string', enum: ['GMAIL', 'OUTLOOK'], description: 'Opcional: filtrar solo GMAIL u OUTLOOK' },
+      },
+    },
+  },
+  {
+    name: 'manage_email',
+    description: 'Archiva, marca como leído o mueve a la papelera un correo (actualiza Orquesta y encola la acción para Gmail real).',
+    parameters: {
+      type: 'object',
+      properties: {
+        email_id: { type: 'string', description: 'ID del correo (ej: eml_...) o external_id' },
+        query: { type: 'string', description: 'Asunto o remitente si no tienes el email_id exacto' },
+        action: { type: 'string', enum: ['TRASH', 'ARCHIVE', 'MARK_READ'] },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'create_email_draft',
+    description: 'Crea un borrador de correo real en Gmail (nunca envía el correo automáticamente, queda en Borradores para que Christopher lo revise).',
+    parameters: {
+      type: 'object',
+      properties: {
+        to: { type: 'string', description: 'Dirección de correo del destinatario' },
+        subject: { type: 'string', description: 'Asunto del borrador' },
+        body: { type: 'string', description: 'Cuerpo del mensaje en texto claro' },
+      },
+      required: ['to', 'subject', 'body'],
+    },
+  },
 ] as const;
 
 const STOPWORDS = new Set([
@@ -435,6 +472,112 @@ export async function executeSingleTool(
       return {
         result: { ok: true, id, title },
         executed: { type: 'SAVE_MEMORY', label: `Memoria guardada: ${title}`, resourceId: id },
+      };
+    }
+
+    case 'search_emails': {
+      const q = String(args.query ?? '').trim();
+      const provider = args.provider === 'GMAIL' || args.provider === 'OUTLOOK' ? args.provider : null;
+      const clauses: string[] = [];
+      const binds: unknown[] = [];
+      if (provider) {
+        clauses.push('provider = ?');
+        binds.push(provider);
+      }
+      if (q) {
+        clauses.push('(sender LIKE ? OR subject LIKE ? OR ai_summary LIKE ? OR body_text LIKE ?)');
+        const pat = `%${q}%`;
+        binds.push(pat, pat, pat, pat);
+      }
+      const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+      const { results } = await db
+        .prepare(
+          `SELECT id, provider, external_id, sender, subject, urgency, ai_summary, is_read, received_at
+           FROM emails ${where} ORDER BY received_at DESC LIMIT 10`
+        )
+        .bind(...binds)
+        .all();
+      return {
+        result: { ok: true, count: results.length, emails: results },
+        executed: null,
+      };
+    }
+
+    case 'manage_email': {
+      const action = args.action === 'TRASH' || args.action === 'ARCHIVE' ? args.action : 'MARK_READ';
+      const emailId = String(args.email_id ?? '').trim();
+      const query = String(args.query ?? '').trim();
+
+      let email: { id: string; provider: string; external_id: string; subject: string; sender: string } | null = null;
+      if (emailId) {
+        email = await db
+          .prepare(`SELECT id, provider, external_id, subject, sender FROM emails WHERE id = ? OR external_id = ?`)
+          .bind(emailId, emailId)
+          .first();
+      } else if (query) {
+        const pat = `%${query}%`;
+        email = await db
+          .prepare(
+            `SELECT id, provider, external_id, subject, sender FROM emails WHERE sender LIKE ? OR subject LIKE ? ORDER BY received_at DESC LIMIT 1`
+          )
+          .bind(pat, pat)
+          .first();
+      }
+
+      if (!email) {
+        return { result: { ok: false, error: 'No encontré ese correo en la bandeja sincronizada.' }, executed: null };
+      }
+
+      // Queue real action for Google Apps Script / Power Automate
+      const actId = newId('ema');
+      await db
+        .prepare(
+          `INSERT INTO email_actions (id, provider, external_id, action_type, payload_json, status, created_at)
+           VALUES (?, ?, ?, ?, ?, 'PENDING', ?)`
+        )
+        .bind(actId, email.provider, email.external_id, action, JSON.stringify({ subject: email.subject }), now)
+        .run();
+
+      // Update local D1 inbox immediately so Dashboard reflects it right away
+      if (action === 'TRASH' || action === 'ARCHIVE') {
+        await db.prepare(`DELETE FROM emails WHERE id = ?`).bind(email.id).run();
+      } else {
+        await db.prepare(`UPDATE emails SET is_read = 1 WHERE id = ?`).bind(email.id).run();
+      }
+
+      const verb = action === 'TRASH' ? 'A papelera' : action === 'ARCHIVE' ? 'Archivado' : 'Marcado leído';
+      return {
+        result: { ok: true, action, subject: email.subject, queued_for_provider: email.provider },
+        executed: {
+          type: 'MANAGE_EMAIL',
+          label: `${verb}: ${email.subject.slice(0, 48)}`,
+          resourceId: actId,
+        },
+      };
+    }
+
+    case 'create_email_draft': {
+      const to = String(args.to ?? '').trim();
+      const subject = String(args.subject ?? '').trim();
+      const body = String(args.body ?? '').trim();
+      if (!to || !subject || !body) {
+        return { result: { ok: false, error: 'to, subject y body son requeridos' }, executed: null };
+      }
+      const actId = newId('ema');
+      await db
+        .prepare(
+          `INSERT INTO email_actions (id, provider, external_id, action_type, payload_json, status, created_at)
+           VALUES (?, 'GMAIL', '', 'CREATE_DRAFT', ?, 'PENDING', ?)`
+        )
+        .bind(actId, JSON.stringify({ to, subject, body }), now)
+        .run();
+      return {
+        result: { ok: true, action_id: actId, to, subject, note: 'Borrador encolado para aparecer en Gmail Borradores.' },
+        executed: {
+          type: 'CREATE_EMAIL_DRAFT',
+          label: `Borrador Gmail encolado para ${to}: ${subject.slice(0, 40)}`,
+          resourceId: actId,
+        },
       };
     }
 
