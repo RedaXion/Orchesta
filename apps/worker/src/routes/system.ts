@@ -67,3 +67,21 @@ systemRouter.get('/audit-logs', async (c) => {
   ).all();
   return c.json({ audit_logs: results });
 });
+
+systemRouter.post('/setup-telegram', async (c) => {
+  const token = c.env.TELEGRAM_BOT_TOKEN;
+  const secret = c.env.TELEGRAM_WEBHOOK_SECRET;
+  if (!token) return c.json({ error: 'TELEGRAM_BOT_TOKEN not configured' }, 400);
+
+  const origin = new URL(c.req.url).origin;
+  const res = await fetch(`https://api.telegram.org/bot${token}/setWebhook`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      url: `${origin}/api/telegram/webhook`,
+      ...(secret ? { secret_token: secret } : {}),
+    }),
+  });
+  const data = await res.json();
+  return c.json({ webhook_url: `${origin}/api/telegram/webhook`, telegram: data });
+});
