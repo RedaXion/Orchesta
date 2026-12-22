@@ -1,18 +1,8 @@
 import { newId } from '../lib/ids';
 
-export interface HarmonAction {
-  type: string;
-  id?: string;
-  title?: string;
-  bucket?: string;
-  micro_step?: string;
-  amount_clp?: number;
-  entry_type?: string;
-  counterparty?: string;
-  recurrence?: string;
-  name?: string;
-  objective?: string;
-  content?: string;
+export interface HarmonToolCall {
+  name: string;
+  args: Record<string, unknown>;
 }
 
 export interface ExecutedAction {
@@ -36,14 +26,125 @@ export interface FinanceCtx {
   recurrence: string;
 }
 
+export const HARMON_TOOL_DEFINITIONS = [
+  {
+    name: 'create_task',
+    description: 'Crea una nueva tarea personal en Orquesta (en Foco de Hoy o Bandeja).',
+    parameters: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: 'Título claro de la tarea' },
+        bucket: { type: 'string', enum: ['TODAY_FOCUS', 'INBOX'], description: 'TODAY_FOCUS para hoy, INBOX para después' },
+        micro_step: { type: 'string', description: 'Primer paso concreto de 5 minutos' },
+      },
+      required: ['title'],
+    },
+  },
+  {
+    name: 'complete_task',
+    description: 'Marca una tarea personal existente como completada (la quita de Foco de Hoy).',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'ID exacto de la tarea (ej: ptk_...)' },
+        title: { type: 'string', description: 'Título o palabras clave de la tarea si no tienes el ID' },
+      },
+    },
+  },
+  {
+    name: 'move_task_to_focus',
+    description: 'Mueve una tarea existente a Foco de Hoy.',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string' },
+        title: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'delete_task',
+    description: 'Elimina una tarea personal existente.',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string' },
+        title: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'pay_debt',
+    description: 'Descuenta un abono parcial o salda completamente una deuda existente en CLP.',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'ID exacto de la deuda (ej: fin_debt_ifdp_ma)' },
+        query: { type: 'string', description: 'Nombre o contraparte de la deuda (ej: IFDP MA, Vicente, Railway)' },
+        amount_paid_clp: { type: 'number', description: 'Monto abonado o pagado en pesos chilenos (CLP)' },
+      },
+      required: ['amount_paid_clp'],
+    },
+  },
+  {
+    name: 'record_finance',
+    description: 'Registra un nuevo ingreso, gasto/egreso o deuda nueva en CLP.',
+    parameters: {
+      type: 'object',
+      properties: {
+        entry_type: { type: 'string', enum: ['INCOME', 'EXPENSE', 'DEBT'] },
+        title: { type: 'string', description: 'Concepto del movimiento' },
+        counterparty: { type: 'string', description: 'Persona o entidad' },
+        amount_clp: { type: 'number', description: 'Monto en CLP' },
+        recurrence: { type: 'string', enum: ['ONCE', 'WEEKLY', 'MONTHLY'] },
+      },
+      required: ['entry_type', 'title', 'amount_clp'],
+    },
+  },
+  {
+    name: 'update_finance',
+    description: 'Modifica el monto total o el estado (ACTIVE/PAID) de un registro financiero existente en CLP.',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'ID exacto del registro financiero (ej: fin_...)' },
+        query: { type: 'string', description: 'Nombre o contraparte si no tienes el ID' },
+        amount_clp: { type: 'number', description: 'Nuevo monto en CLP' },
+        status: { type: 'string', enum: ['ACTIVE', 'PAID', 'CANCELLED'] },
+      },
+    },
+  },
+  {
+    name: 'create_project',
+    description: 'Crea un nuevo proyecto en Orquesta (con su flujo visual estilo n8n).',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string' },
+        objective: { type: 'string' },
+      },
+      required: ['name', 'objective'],
+    },
+  },
+  {
+    name: 'save_memory',
+    description: 'Guarda un dato, preferencia o decisión importante en la memoria permanente (NO usar para archivos adjuntos ya guardados).',
+    parameters: {
+      type: 'object',
+      properties: {
+        title: { type: 'string' },
+        content: { type: 'string' },
+      },
+      required: ['title', 'content'],
+    },
+  },
+] as const;
+
 const STOPWORDS = new Set([
-  'que', 'los', 'las', 'del', 'con', 'para', 'por', 'una', 'uno', 'unos', 'unas', 'mis', 'tus',
-  'sus', 'hoy', 'este', 'esta', 'esto', 'eso', 'esa', 'ese', 'ya', 'yo', 'tu', 'mas', 'pero',
-  'como', 'cuando', 'donde', 'todo', 'toda', 'todos', 'todas', 'muy', 'bien', 'tambien', 'sobre',
-  'deuda', 'deudas', 'tarea', 'tareas', 'harmon', 'favor', 'porfa', 'gracias', 'hice', 'listo',
-  'lista', 'pague', 'pagar', 'abone', 'abonar', 'clp', 'pesos', 'mil', 'lucas', 'luca', 'tengo',
-  'debo', 'acabo', 'recien', 'hola', 'quiero', 'puedes', 'marca', 'marcar', 'completa',
-  'completar', 'complete', 'termine', 'terminar', 'quita', 'quitar', 'saca', 'sacar',
+  'que', 'los', 'las', 'del', 'con', 'para', 'por', 'una', 'uno', 'mis', 'tus', 'hoy', 'este',
+  'esta', 'ya', 'yo', 'mas', 'pero', 'como', 'todo', 'muy', 'bien', 'deuda', 'deudas', 'tarea',
+  'tareas', 'harmon', 'favor', 'porfa', 'gracias', 'hice', 'listo', 'pague', 'pagar', 'abone',
+  'clp', 'pesos', 'mil', 'lucas', 'tengo', 'debo', 'hola', 'quiero', 'puedes', 'marca', 'completa',
 ]);
 
 export function normalizeText(s: string): string {
@@ -59,7 +160,7 @@ export function normalizeText(s: string): string {
 export function stemTokens(s: string): string[] {
   return normalizeText(s)
     .split(' ')
-    .filter((w) => w.length >= 3 && !STOPWORDS.has(w) && !/^\d+$/.test(w))
+    .filter((w) => w.length >= 2 && !STOPWORDS.has(w) && !/^\d+$/.test(w))
     .map((w) => w.slice(0, 5));
 }
 
@@ -69,10 +170,16 @@ export function findBestMatch<T>(
   getText: (item: T) => string,
   minScore = 1
 ): T | null {
+  const qNorm = normalizeText(query);
+  // Direct substring match first (super reliable for "IFDP MA", "Railway", "Vicente")
+  for (const item of items) {
+    const tNorm = normalizeText(getText(item));
+    if (qNorm && (tNorm.includes(qNorm) || qNorm.includes(tNorm))) return item;
+  }
+
   const q = new Set(stemTokens(query));
   let best: T | null = null;
   let bestScore = 0;
-  let tie = false;
 
   for (const item of items) {
     const toks = new Set(stemTokens(getText(item)));
@@ -81,14 +188,10 @@ export function findBestMatch<T>(
     if (score > bestScore) {
       best = item;
       bestScore = score;
-      tie = false;
-    } else if (score === bestScore && score > 0) {
-      tie = true;
     }
   }
 
-  if (!best || bestScore < minScore || tie) return null;
-  return best;
+  return best && bestScore >= minScore ? best : null;
 }
 
 export function parseClpAmount(fragment: string): number | null {
@@ -106,201 +209,236 @@ const PAY_INTENT_RE = /(pagu[eé]|abon[eé]|transfer[ií]|devolv[ií]|deposit[e�
 const COMPLETE_INTENT_RE =
   /(\bya\s|hice|list[oa]\b|termin[eé]|complet[eé]|revis[eé]|envi[eé]|mand[eé]|realic[eé]|estudi[eé]|marca|tacha|quita|saca|hecho)/i;
 
-export function hasPayIntent(message: string): boolean {
-  return PAY_INTENT_RE.test(message);
-}
-
-export function hasCompleteIntent(message: string): boolean {
-  return COMPLETE_INTENT_RE.test(message);
-}
-
-function matchTaskForCompletion(message: string, tasks: TaskCtx[]): TaskCtx | null {
-  const candidate = findBestMatch(message, tasks, (t) => t.title, 1);
-  if (!candidate) return null;
-  const taskTokens = new Set(stemTokens(candidate.title));
-  const q = new Set(stemTokens(message));
-  let overlap = 0;
-  for (const t of taskTokens) if (q.has(t)) overlap++;
-  return overlap >= 2 || taskTokens.size <= 2 ? candidate : null;
-}
-
-/**
- * Deterministic safety net: detects "ya hice X" / "pagué Y de la deuda Z" even if the LLM fails to emit actions.
- */
 export function detectFallbackActions(
   message: string,
   tasks: TaskCtx[],
   finances: FinanceCtx[]
-): HarmonAction[] {
-  const actions: HarmonAction[] = [];
+): HarmonToolCall[] {
+  const calls: HarmonToolCall[] = [];
 
-  if (hasPayIntent(message)) {
+  if (PAY_INTENT_RE.test(message)) {
     const debts = finances.filter((f) => f.entry_type === 'DEBT');
     const debt = findBestMatch(message, debts, (d) => `${d.title} ${d.counterparty}`, 1);
     if (debt) {
       const verbIndex = message.search(PAY_INTENT_RE);
       const amount = parseClpAmount(message.slice(verbIndex));
       const full = /\b(tod[ao]|complet[ao]|total|entera)\b/i.test(message) || /sald[eé]/i.test(message);
-      if (amount) actions.push({ type: 'PAY_DEBT', id: debt.id, amount_clp: amount });
-      else if (full) actions.push({ type: 'PAY_DEBT', id: debt.id, amount_clp: debt.amount_clp });
+      if (amount) calls.push({ name: 'pay_debt', args: { id: debt.id, amount_paid_clp: amount } });
+      else if (full) calls.push({ name: 'pay_debt', args: { id: debt.id, amount_paid_clp: debt.amount_clp } });
     }
   }
 
-  if (hasCompleteIntent(message) && !hasPayIntent(message)) {
-    const task = matchTaskForCompletion(message, tasks);
-    if (task) actions.push({ type: 'COMPLETE_TASK', id: task.id });
+  if (COMPLETE_INTENT_RE.test(message) && !PAY_INTENT_RE.test(message)) {
+    const task = findBestMatch(message, tasks, (t) => t.title, 2);
+    if (task) calls.push({ name: 'complete_task', args: { id: task.id } });
   }
 
-  return actions;
+  return calls;
 }
 
 /**
- * Executes validated Harmon actions against D1. Sensitive state changes (completing tasks, paying debts)
- * require an explicit user intent signal to prevent hallucinated changes.
+ * Executes a single Harmon tool call against Cloudflare D1 and returns both
+ * the structured tool result (sent back to the LLM) and an ExecutedAction badge for the UI.
  */
-export async function executeHarmonActions(
+export async function executeSingleTool(
   db: D1Database,
-  actions: HarmonAction[],
-  ctx: { tasks: TaskCtx[]; finances: FinanceCtx[]; userMessage: string },
+  call: HarmonToolCall,
+  ctx: { tasks: TaskCtx[]; finances: FinanceCtx[] },
   now: string
-): Promise<ExecutedAction[]> {
-  const executed: ExecutedAction[] = [];
-  const touched = new Set<string>();
-  const payAllowed = hasPayIntent(ctx.userMessage);
-  const completeAllowed = hasCompleteIntent(ctx.userMessage);
+): Promise<{ result: Record<string, unknown>; executed: ExecutedAction | null }> {
+  const args = call.args ?? {};
 
-  for (const act of actions.slice(0, 8)) {
-    const type = String(act.type ?? '').toUpperCase();
-
-    if (type === 'COMPLETE_TASK' || type === 'COMPLETE_PERSONAL_TASK') {
-      if (!completeAllowed) continue;
-      let task = ctx.tasks.find((t) => t.id === act.id) ?? null;
-      if (!task && act.title) task = findBestMatch(act.title, ctx.tasks, (t) => t.title, 1);
-      if (!task) task = matchTaskForCompletion(ctx.userMessage, ctx.tasks);
-      if (!task || touched.has(task.id)) continue;
+  switch (call.name) {
+    case 'create_task': {
+      const title = String(args.title ?? '').trim();
+      if (!title) return { result: { ok: false, error: 'title requerido' }, executed: null };
+      const id = newId('ptk');
+      const bucket = args.bucket === 'INBOX' ? 'INBOX' : 'TODAY_FOCUS';
+      const microStep = String(args.micro_step ?? '').slice(0, 240);
       await db
         .prepare(
-          `UPDATE personal_tasks SET status = 'DONE', bucket = 'DONE', completed_at = ?, updated_at = ? WHERE id = ?`
+          `INSERT INTO personal_tasks (id, title, micro_step, bucket, priority, source, status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 8, 'CHAT', 'OPEN', ?, ?)`
         )
+        .bind(id, title.slice(0, 180), microStep, bucket, now, now)
+        .run();
+      ctx.tasks.unshift({ id, title, bucket });
+      return {
+        result: { ok: true, id, title, bucket },
+        executed: { type: 'CREATE_TASK', label: `Tarea creada (${bucket === 'TODAY_FOCUS' ? 'Hoy' : 'Bandeja'}): ${title}`, resourceId: id },
+      };
+    }
+
+    case 'complete_task': {
+      let task = ctx.tasks.find((t) => t.id === args.id) ?? null;
+      if (!task && typeof args.title === 'string') {
+        task = findBestMatch(args.title, ctx.tasks, (t) => t.title, 1);
+      }
+      if (!task) return { result: { ok: false, error: 'No encontré esa tarea abierta' }, executed: null };
+      await db
+        .prepare(`UPDATE personal_tasks SET status = 'DONE', bucket = 'DONE', completed_at = ?, updated_at = ? WHERE id = ?`)
         .bind(now, now, task.id)
         .run();
-      touched.add(task.id);
-      executed.push({ type: 'COMPLETE_TASK', label: `Tarea completada: ${task.title}`, resourceId: task.id });
-    } else if (type === 'MOVE_TASK_TO_FOCUS') {
-      let task = ctx.tasks.find((t) => t.id === act.id) ?? null;
-      if (!task && act.title) task = findBestMatch(act.title, ctx.tasks, (t) => t.title, 1);
-      if (!task || touched.has(task.id)) continue;
+      ctx.tasks = ctx.tasks.filter((t) => t.id !== task!.id);
+      return {
+        result: { ok: true, completed_id: task.id, title: task.title },
+        executed: { type: 'COMPLETE_TASK', label: `Tarea completada: ${task.title}`, resourceId: task.id },
+      };
+    }
+
+    case 'move_task_to_focus': {
+      let task = ctx.tasks.find((t) => t.id === args.id) ?? null;
+      if (!task && typeof args.title === 'string') {
+        task = findBestMatch(args.title, ctx.tasks, (t) => t.title, 1);
+      }
+      if (!task) return { result: { ok: false, error: 'Tarea no encontrada' }, executed: null };
       await db
         .prepare(`UPDATE personal_tasks SET bucket = 'TODAY_FOCUS', updated_at = ? WHERE id = ?`)
         .bind(now, task.id)
         .run();
-      touched.add(task.id);
-      executed.push({ type: 'MOVE_TASK_TO_FOCUS', label: `Movida a Foco de Hoy: ${task.title}`, resourceId: task.id });
-    } else if (type === 'CREATE_TASK' || type === 'CREATE_PERSONAL_TASK') {
-      if (!act.title || act.title.length < 2) continue;
-      const id = newId('ptk');
-      const bucket = act.bucket === 'INBOX' ? 'INBOX' : 'TODAY_FOCUS';
-      await db
-        .prepare(
-          `INSERT INTO personal_tasks (id, title, micro_step, bucket, priority, source, status, created_at, updated_at)
-           VALUES (?, ?, ?, ?, 7, 'CHAT', 'OPEN', ?, ?)`
-        )
-        .bind(id, act.title.slice(0, 180), (act.micro_step ?? '').slice(0, 240), bucket, now, now)
-        .run();
-      executed.push({ type: 'CREATE_TASK', label: `Tarea creada: ${act.title}`, resourceId: id });
-    } else if (type === 'PAY_DEBT') {
-      if (!payAllowed) continue;
-      const debts = ctx.finances.filter((f) => f.entry_type === 'DEBT' && f.amount_clp > 0);
-      let debt = debts.find((d) => d.id === act.id) ?? null;
-      const hint = `${act.title ?? ''} ${act.counterparty ?? ''}`.trim();
-      if (!debt && hint) debt = findBestMatch(hint, debts, (d) => `${d.title} ${d.counterparty}`, 1);
-      if (!debt) debt = findBestMatch(ctx.userMessage, debts, (d) => `${d.title} ${d.counterparty}`, 1);
-      const amount = Math.round(Number(act.amount_clp ?? 0));
-      if (!debt || touched.has(debt.id) || !(amount > 0)) continue;
+      task.bucket = 'TODAY_FOCUS';
+      return {
+        result: { ok: true, id: task.id, bucket: 'TODAY_FOCUS' },
+        executed: { type: 'MOVE_TASK_TO_FOCUS', label: `En Foco de Hoy: ${task.title}`, resourceId: task.id },
+      };
+    }
 
-      const remaining = Math.max(0, debt.amount_clp - amount);
+    case 'delete_task': {
+      let task = ctx.tasks.find((t) => t.id === args.id) ?? null;
+      if (!task && typeof args.title === 'string') {
+        task = findBestMatch(args.title, ctx.tasks, (t) => t.title, 1);
+      }
+      if (!task) return { result: { ok: false, error: 'Tarea no encontrada' }, executed: null };
+      await db.prepare(`DELETE FROM personal_tasks WHERE id = ?`).bind(task.id).run();
+      return {
+        result: { ok: true, deleted_id: task.id },
+        executed: { type: 'DELETE_TASK', label: `Tarea eliminada: ${task.title}`, resourceId: task.id },
+      };
+    }
+
+    case 'pay_debt': {
+      const debts = ctx.finances.filter((f) => f.entry_type === 'DEBT' && f.amount_clp > 0);
+      let debt = debts.find((d) => d.id === args.id) ?? null;
+      if (!debt && typeof args.query === 'string') {
+        debt = findBestMatch(args.query, debts, (d) => `${d.title} ${d.counterparty}`, 1);
+      }
+      const paid = Math.round(Number(args.amount_paid_clp ?? 0));
+      if (!debt || !(paid > 0)) {
+        return { result: { ok: false, error: 'Deuda o monto inválido' }, executed: null };
+      }
+      const remaining = Math.max(0, debt.amount_clp - paid);
       const status = remaining === 0 ? 'PAID' : 'ACTIVE';
+      const note = `Abono $${paid.toLocaleString('es-CL')} CLP`;
       await db
         .prepare(
           `UPDATE personal_finances SET amount_clp = ?, status = ?, notes = CASE WHEN notes = '' THEN ? ELSE notes || ' | ' || ? END, updated_at = ? WHERE id = ?`
         )
-        .bind(
-          remaining,
-          status,
-          `Abono $${amount.toLocaleString('es-CL')} CLP`,
-          `Abono $${amount.toLocaleString('es-CL')} CLP`,
-          now,
-          debt.id
-        )
+        .bind(remaining, status, note, note, now, debt.id)
         .run();
       debt.amount_clp = remaining;
-      touched.add(debt.id);
-      executed.push({
-        type: 'PAY_DEBT',
-        label:
-          remaining === 0
-            ? `Deuda saldada: ${debt.counterparty || debt.title}`
-            : `Abono $${amount.toLocaleString('es-CL')} a ${debt.counterparty || debt.title} · resta $${remaining.toLocaleString('es-CL')}`,
-        resourceId: debt.id,
-      });
-    } else if (type === 'RECORD_FINANCE') {
-      const amount = Math.round(Number(act.amount_clp ?? 0));
-      if (!act.title || !(amount > 0)) continue;
-      const entryType = act.entry_type === 'INCOME' || act.entry_type === 'DEBT' ? act.entry_type : 'EXPENSE';
-      const recurrence = act.recurrence === 'WEEKLY' || act.recurrence === 'MONTHLY' ? act.recurrence : 'ONCE';
+      return {
+        result: { ok: true, id: debt.id, counterparty: debt.counterparty, paid_clp: paid, remaining_clp: remaining, status },
+        executed: {
+          type: 'PAY_DEBT',
+          label:
+            remaining === 0
+              ? `Deuda saldada: ${debt.counterparty || debt.title}`
+              : `Abono $${paid.toLocaleString('es-CL')} a ${debt.counterparty || debt.title} · resta $${remaining.toLocaleString('es-CL')}`,
+          resourceId: debt.id,
+        },
+      };
+    }
+
+    case 'record_finance': {
+      const title = String(args.title ?? '').trim();
+      const amount = Math.round(Number(args.amount_clp ?? 0));
+      if (!title || !(amount > 0)) return { result: { ok: false, error: 'title y amount_clp requeridos' }, executed: null };
+      const entryType = args.entry_type === 'INCOME' || args.entry_type === 'DEBT' ? args.entry_type : 'EXPENSE';
+      const recurrence = args.recurrence === 'WEEKLY' || args.recurrence === 'MONTHLY' ? args.recurrence : 'ONCE';
+      const counterparty = String(args.counterparty ?? '').slice(0, 100);
       const id = newId('fin');
       await db
         .prepare(
           `INSERT INTO personal_finances (id, entry_type, title, counterparty, amount_clp, recurrence, status, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)`
         )
-        .bind(id, entryType, act.title.slice(0, 140), (act.counterparty ?? '').slice(0, 100), amount, recurrence, now, now)
+        .bind(id, entryType, title.slice(0, 140), counterparty, amount, recurrence, now, now)
         .run();
       const labelType = entryType === 'INCOME' ? 'Ingreso' : entryType === 'DEBT' ? 'Deuda' : 'Gasto';
-      executed.push({
-        type: 'RECORD_FINANCE',
-        label: `${labelType} registrado: ${act.title} ($${amount.toLocaleString('es-CL')})`,
-        resourceId: id,
-      });
-    } else if (type === 'UPDATE_FINANCE_AMOUNT') {
-      const amount = Math.round(Number(act.amount_clp ?? -1));
-      const entry = ctx.finances.find((f) => f.id === act.id);
-      if (!entry || amount < 0 || touched.has(entry.id)) continue;
+      return {
+        result: { ok: true, id, entry_type: entryType, title, amount_clp: amount },
+        executed: {
+          type: 'RECORD_FINANCE',
+          label: `${labelType}: ${title} ($${amount.toLocaleString('es-CL')} CLP)`,
+          resourceId: id,
+        },
+      };
+    }
+
+    case 'update_finance': {
+      let entry = ctx.finances.find((f) => f.id === args.id) ?? null;
+      if (!entry && typeof args.query === 'string') {
+        entry = findBestMatch(args.query, ctx.finances, (f) => `${f.title} ${f.counterparty}`, 1);
+      }
+      if (!entry) return { result: { ok: false, error: 'Registro financiero no encontrado' }, executed: null };
+      const nextAmount = args.amount_clp !== undefined ? Math.max(0, Math.round(Number(args.amount_clp))) : entry.amount_clp;
+      const nextStatus =
+        args.status === 'PAID' || args.status === 'CANCELLED' || args.status === 'ACTIVE'
+          ? args.status
+          : nextAmount === 0
+          ? 'PAID'
+          : 'ACTIVE';
       await db
         .prepare(`UPDATE personal_finances SET amount_clp = ?, status = ?, updated_at = ? WHERE id = ?`)
-        .bind(amount, amount === 0 ? 'PAID' : 'ACTIVE', now, entry.id)
+        .bind(nextAmount, nextStatus, now, entry.id)
         .run();
-      touched.add(entry.id);
-      executed.push({
-        type: 'UPDATE_FINANCE_AMOUNT',
-        label: `Monto actualizado: ${entry.title} → $${amount.toLocaleString('es-CL')}`,
-        resourceId: entry.id,
-      });
-    } else if (type === 'CREATE_PROJECT') {
-      if (!act.name || act.name.length < 2) continue;
+      entry.amount_clp = nextAmount;
+      return {
+        result: { ok: true, id: entry.id, title: entry.title, amount_clp: nextAmount, status: nextStatus },
+        executed: {
+          type: 'UPDATE_FINANCE',
+          label: `Finanzas actualizadas: ${entry.title} → $${nextAmount.toLocaleString('es-CL')} CLP (${nextStatus})`,
+          resourceId: entry.id,
+        },
+      };
+    }
+
+    case 'create_project': {
+      const name = String(args.name ?? '').trim();
+      if (!name) return { result: { ok: false, error: 'name requerido' }, executed: null };
       const id = newId('prj');
       await db
         .prepare(
           `INSERT INTO projects (id, name, objective, status, priority, owner_agent_id, created_at, updated_at)
            VALUES (?, ?, ?, 'ACTIVE', 7, 'ceo', ?, ?)`
         )
-        .bind(id, act.name.slice(0, 120), (act.objective ?? act.name).slice(0, 2000), now, now)
+        .bind(id, name.slice(0, 120), String(args.objective ?? name).slice(0, 2000), now, now)
         .run();
-      executed.push({ type: 'CREATE_PROJECT', label: `Proyecto creado: ${act.name}`, resourceId: id });
-    } else if (type === 'SAVE_MEMORY') {
-      const content = (act.content ?? '').trim();
-      if (!act.title || content.length < 15 || /contenido del archivo/i.test(content)) continue;
+      return {
+        result: { ok: true, id, name },
+        executed: { type: 'CREATE_PROJECT', label: `Proyecto creado: ${name}`, resourceId: id },
+      };
+    }
+
+    case 'save_memory': {
+      const title = String(args.title ?? '').trim();
+      const content = String(args.content ?? '').trim();
+      if (!title || content.length < 10) return { result: { ok: false, error: 'title y content requeridos' }, executed: null };
       const id = newId('knw');
       await db
         .prepare(
           `INSERT INTO knowledge_items (id, scope, title, content, tags, created_at, updated_at)
            VALUES (?, 'ORGANIZATIONAL', ?, ?, 'chat,memory', ?, ?)`
         )
-        .bind(id, act.title.slice(0, 120), content.slice(0, 2000), now, now)
+        .bind(id, title.slice(0, 120), content.slice(0, 2000), now, now)
         .run();
-      executed.push({ type: 'SAVE_MEMORY', label: `Memoria guardada: ${act.title}`, resourceId: id });
+      return {
+        result: { ok: true, id, title },
+        executed: { type: 'SAVE_MEMORY', label: `Memoria guardada: ${title}`, resourceId: id },
+      };
     }
-  }
 
-  return executed;
+    default:
+      return { result: { ok: false, error: `Herramienta desconocida: ${call.name}` }, executed: null };
+  }
 }

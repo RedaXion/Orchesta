@@ -97,7 +97,7 @@ export function OverviewPage() {
   const [archivedMessages, setArchivedMessages] = useState<ChatMessage[]>([]);
   const [models, setModels] = useState<ModelOption[]>([]);
   const [selectedModelKey, setSelectedModelKey] = useState<string>(
-    () => localStorage.getItem('orquesta_model_key') || 'wai-llama-3.3-70b'
+    () => localStorage.getItem('orquesta_model_key') || 'groq-llama-3.3-70b'
   );
 
   const [input, setInput] = useState('');
@@ -142,6 +142,9 @@ export function OverviewPage() {
     setArchivedCount(chatRes.archived_count ?? 0);
     setMemoryCount(chatRes.memories.length);
     setModels(modelsRes.models);
+    if (!localStorage.getItem('orquesta_model_key') && modelsRes.defaultModelKey) {
+      setSelectedModelKey(modelsRes.defaultModelKey);
+    }
     setFocusTasks(
       tasksRes.tasks
         .filter((t) => t.bucket === 'TODAY_FOCUS' || t.bucket === 'INBOX')

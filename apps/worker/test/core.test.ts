@@ -66,11 +66,11 @@ describe('Harmon Deterministic Action Safety Net', () => {
 
   it('detects completing a task from natural Spanish', () => {
     const acts = detectFallbackActions('Ya revisé los correos de la universidad', sampleTasks, sampleFinances);
-    expect(acts).toEqual([{ type: 'COMPLETE_TASK', id: 'ptk_uni' }]);
+    expect(acts).toEqual([{ name: 'complete_task', args: { id: 'ptk_uni' } }]);
   });
 
   it('detects partial debt payment in CLP from natural Spanish', () => {
     const acts = detectFallbackActions('Pagué 10.000 de la deuda de IFDP MA', sampleTasks, sampleFinances);
-    expect(acts).toEqual([{ type: 'PAY_DEBT', id: 'fin_ifdp', amount_clp: 10000 }]);
+    expect(acts).toEqual([{ name: 'pay_debt', args: { id: 'fin_ifdp', amount_paid_clp: 10000 } }]);
   });
 });

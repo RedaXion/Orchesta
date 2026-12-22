@@ -1,5 +1,13 @@
 import type { Env } from '../types/env';
 import { logUsage, runWorkersAi, type LlmMessage } from './llm';
+import {
+  HARMON_TOOL_DEFINITIONS,
+  type ExecutedAction,
+  type FinanceCtx,
+  type HarmonToolCall,
+  type TaskCtx,
+  executeSingleTool,
+} from '../engine/harmon-actions';
 
 export type ProviderId = 'workers_ai' | 'gemini' | 'groq' | 'openrouter' | 'openai' | 'anthropic';
 type SecretKey =
@@ -24,13 +32,45 @@ export interface ModelOption {
 
 export const MODEL_OPTIONS: ModelOption[] = [
   {
+    key: 'groq-llama-3.3-70b',
+    label: 'Llama 3.3 70B (Groq)',
+    provider: 'groq',
+    model: 'llama-3.3-70b-versatile',
+    tier: 'FREE',
+    speed: 'Rápido',
+    secret: 'GROQ_API_KEY',
+    description: 'Groq Free · Ultra rápido (<1s) + Tool Calling nativo',
+  },
+  {
+    key: 'gemini-flash',
+    label: 'Gemini 2.5 Flash',
+    provider: 'gemini',
+    model: 'gemini-2.5-flash',
+    tier: 'FREE',
+    speed: 'Rápido',
+    secret: 'GEMINI_API_KEY',
+    description: 'Google AI Studio · Tool Calling nativo excelente',
+  },
+  {
+    key: 'anthropic-haiku',
+    label: 'Claude Haiku 4.5',
+    provider: 'anthropic',
+    model: 'claude-haiku-4-5',
+    tier: 'PAID',
+    speed: 'Rápido',
+    secret: 'ANTHROPIC_API_KEY',
+    priceInPerM: 1.0,
+    priceOutPerM: 5.0,
+    description: 'Anthropic · Máxima precisión en acciones y contexto',
+  },
+  {
     key: 'wai-llama-3.3-70b',
-    label: 'Llama 3.3 70B',
+    label: 'Llama 3.3 70B (Cloudflare)',
     provider: 'workers_ai',
     model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
     tier: 'FREE',
     speed: 'Equilibrado',
-    description: 'Cloudflare Workers AI · Recomendado (acciones fiables)',
+    description: 'Cloudflare Workers AI · 100% privado y gratuito',
   },
   {
     key: 'wai-llama-3.1-8b',
@@ -39,37 +79,7 @@ export const MODEL_OPTIONS: ModelOption[] = [
     model: '@cf/meta/llama-3.1-8b-instruct-fast',
     tier: 'FREE',
     speed: 'Rápido',
-    description: 'Cloudflare Workers AI · Instantáneo, menos preciso',
-  },
-  {
-    key: 'gemini-flash',
-    label: 'Gemini Flash',
-    provider: 'gemini',
-    model: 'gemini-flash-latest',
-    tier: 'FREE',
-    speed: 'Rápido',
-    secret: 'GEMINI_API_KEY',
-    description: 'Google AI Studio (free tier: no usar datos sensibles)',
-  },
-  {
-    key: 'gemini-flash-lite',
-    label: 'Gemini Flash-Lite',
-    provider: 'gemini',
-    model: 'gemini-flash-lite-latest',
-    tier: 'FREE',
-    speed: 'Rápido',
-    secret: 'GEMINI_API_KEY',
-    description: 'Google AI Studio · máxima cuota gratuita',
-  },
-  {
-    key: 'groq-llama-3.3-70b',
-    label: 'Llama 3.3 70B (Groq)',
-    provider: 'groq',
-    model: 'llama-3.3-70b-versatile',
-    tier: 'FREE',
-    speed: 'Rápido',
-    secret: 'GROQ_API_KEY',
-    description: 'Groq free tier · muy veloz',
+    description: 'Cloudflare Workers AI · Instantáneo',
   },
   {
     key: 'openrouter-free',
@@ -93,231 +103,303 @@ export const MODEL_OPTIONS: ModelOption[] = [
     priceOutPerM: 2.0,
     description: 'OpenAI API (de pago)',
   },
-  {
-    key: 'anthropic-haiku',
-    label: 'Claude Haiku 4.5',
-    provider: 'anthropic',
-    model: 'claude-haiku-4-5',
-    tier: 'PAID',
-    speed: 'Rápido',
-    secret: 'ANTHROPIC_API_KEY',
-    priceInPerM: 1.0,
-    priceOutPerM: 5.0,
-    description: 'Anthropic API (de pago)',
-  },
 ];
-
-export const DEFAULT_MODEL_KEY = 'wai-llama-3.3-70b';
-
-export function getModelOption(key?: string): ModelOption {
-  return MODEL_OPTIONS.find((m) => m.key === key) ?? MODEL_OPTIONS[0];
-}
 
 export function isModelAvailable(env: Env, opt: ModelOption): boolean {
   if (!opt.secret) return true;
   return Boolean(env[opt.secret]);
 }
 
-export function extractJsonObject(text: string): Record<string, unknown> | null {
-  const cleaned = text
-    .trim()
-    .replace(/^```(?:json)?/i, '')
-    .replace(/```$/, '')
-    .trim();
-  try {
-    const v = JSON.parse(cleaned) as unknown;
-    if (v && typeof v === 'object' && !Array.isArray(v)) return v as Record<string, unknown>;
-  } catch {
-    // continue to substring extraction
-  }
-  const start = cleaned.indexOf('{');
-  const end = cleaned.lastIndexOf('}');
-  if (start >= 0 && end > start) {
-    try {
-      const v = JSON.parse(cleaned.slice(start, end + 1)) as unknown;
-      if (v && typeof v === 'object' && !Array.isArray(v)) return v as Record<string, unknown>;
-    } catch {
-      return null;
-    }
-  }
-  return null;
+export function getDefaultModelKey(env: Env): string {
+  if (env.GEMINI_API_KEY) return 'gemini-flash';
+  if (env.GROQ_API_KEY) return 'groq-llama-3.3-70b';
+  return 'wai-llama-3.3-70b';
 }
 
-async function callOpenAiCompatible(
-  url: string,
-  apiKey: string,
-  model: string,
-  messages: LlmMessage[],
-  maxTokens: number,
-  json: boolean,
-  tokenParam: 'max_tokens' | 'max_completion_tokens'
-): Promise<string> {
-  const body: Record<string, unknown> = { model, messages, [tokenParam]: maxTokens };
-  if (json) body.response_format = { type: 'json_object' };
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) throw new Error(`${model}: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
-  const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
-  return data.choices?.[0]?.message?.content?.trim() ?? '';
+export function getModelOption(env: Env, key?: string): ModelOption {
+  const chosen = key ? MODEL_OPTIONS.find((m) => m.key === key) : undefined;
+  if (chosen && isModelAvailable(env, chosen)) return chosen;
+  return MODEL_OPTIONS.find((m) => m.key === getDefaultModelKey(env)) ?? MODEL_OPTIONS[3];
 }
 
-async function callGemini(
-  apiKey: string,
-  model: string,
-  messages: LlmMessage[],
-  maxTokens: number,
-  json: boolean
-): Promise<string> {
-  const systemText = messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n');
-  const contents = messages
-    .filter((m) => m.role !== 'system')
-    .map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] }));
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-      body: JSON.stringify({
-        systemInstruction: systemText ? { parts: [{ text: systemText }] } : undefined,
-        contents,
-        generationConfig: {
-          maxOutputTokens: Math.max(maxTokens, 1500),
-          ...(json ? { responseMimeType: 'application/json' } : {}),
-        },
-      }),
-    }
-  );
-  if (!res.ok) throw new Error(`Gemini HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
-  const data = (await res.json()) as {
-    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-  };
-  return (data.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? '').join('').trim();
-}
+const OPENAI_TOOLS = HARMON_TOOL_DEFINITIONS.map((t) => ({
+  type: 'function',
+  function: { name: t.name, description: t.description, parameters: t.parameters },
+}));
 
-async function callAnthropic(
-  apiKey: string,
-  model: string,
-  messages: LlmMessage[],
-  maxTokens: number
-): Promise<string> {
-  const system = messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n');
-  const res = await fetch('https://api.anthropic.com/v1/messages', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-api-key': apiKey,
-      'anthropic-version': '2023-06-01',
-    },
-    body: JSON.stringify({
-      model,
-      system,
-      max_tokens: maxTokens,
-      messages: messages
-        .filter((m) => m.role !== 'system')
-        .map((m) => ({ role: m.role, content: m.content })),
-    }),
-  });
-  if (!res.ok) throw new Error(`Anthropic HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
-  const data = (await res.json()) as { content?: Array<{ type: string; text?: string }> };
-  return (data.content ?? []).map((b) => b.text ?? '').join('').trim();
-}
+const ANTHROPIC_TOOLS = HARMON_TOOL_DEFINITIONS.map((t) => ({
+  name: t.name,
+  description: t.description,
+  input_schema: t.parameters,
+}));
+
+const GEMINI_TOOLS = [
+  {
+    functionDeclarations: HARMON_TOOL_DEFINITIONS.map((t) => ({
+      name: t.name,
+      description: t.description,
+      parameters: t.parameters,
+    })),
+  },
+];
 
 /**
- * Unified model call used by Harmon's chat (user-selectable model, like Antigravity).
+ * Runs Harmon with REAL NATIVE FUNCTION CALLING (Tool Loop):
+ * 1. Sends prompt + tools to the chosen provider.
+ * 2. Executes every requested tool directly in Cloudflare D1.
+ * 3. Sends real DB results back to the model so Harmon only confirms what actually happened!
  */
-export async function callModel(
+export async function runHarmonWithTools(
   env: Env,
   opt: ModelOption,
-  messages: LlmMessage[],
-  options: { maxTokens: number; jsonSchema?: Record<string, unknown>; agentId?: string }
-): Promise<{ text: string; durationMs: number }> {
+  systemPrompt: string,
+  history: LlmMessage[],
+  ctx: { tasks: TaskCtx[]; finances: FinanceCtx[] },
+  now: string
+): Promise<{ reply: string; executed: ExecutedAction[]; durationMs: number }> {
   const started = Date.now();
-  const approxIn = Math.ceil(messages.reduce((acc, m) => acc + m.content.length, 0) / 4);
-  const json = Boolean(options.jsonSchema);
-  let text = '';
+  const executed: ExecutedAction[] = [];
+  let reply = '';
 
   try {
-    switch (opt.provider) {
-      case 'workers_ai':
-        try {
-          text = await runWorkersAi(env, opt.model, messages, options.maxTokens, options.jsonSchema);
-        } catch (err) {
-          if (!json) throw err;
-          text = await runWorkersAi(env, opt.model, messages, options.maxTokens);
+    if (opt.provider === 'groq' || opt.provider === 'openai' || opt.provider === 'openrouter') {
+      const url =
+        opt.provider === 'groq'
+          ? 'https://api.groq.com/openai/v1/chat/completions'
+          : opt.provider === 'openai'
+          ? 'https://api.openai.com/v1/chat/completions'
+          : 'https://openrouter.ai/api/v1/chat/completions';
+      const apiKey =
+        opt.provider === 'groq'
+          ? env.GROQ_API_KEY!
+          : opt.provider === 'openai'
+          ? env.OPENAI_API_KEY!
+          : env.OPENROUTER_API_KEY!;
+
+      const msgs: Array<Record<string, unknown>> = [
+        { role: 'system', content: systemPrompt },
+        ...history,
+      ];
+
+      for (let turn = 0; turn < 3; turn++) {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+          body: JSON.stringify({
+            model: opt.model,
+            messages: msgs,
+            tools: OPENAI_TOOLS,
+            tool_choice: 'auto',
+            max_tokens: 600,
+          }),
+        });
+        if (!res.ok) throw new Error(`${opt.label} HTTP ${res.status}: ${(await res.text()).slice(0, 180)}`);
+        const data = (await res.json()) as {
+          choices?: Array<{
+            message?: {
+              role: string;
+              content?: string | null;
+              tool_calls?: Array<{ id: string; function: { name: string; arguments: string } }>;
+            };
+          }>;
+        };
+        const msg = data.choices?.[0]?.message;
+        if (!msg) break;
+
+        if (msg.tool_calls && msg.tool_calls.length > 0) {
+          msgs.push(msg);
+          for (const tc of msg.tool_calls) {
+            let args: Record<string, unknown> = {};
+            try {
+              args = JSON.parse(tc.function.arguments || '{}');
+            } catch {
+              args = {};
+            }
+            const { result, executed: ex } = await executeSingleTool(
+              env.DB,
+              { name: tc.function.name, args },
+              ctx,
+              now
+            );
+            if (ex) executed.push(ex);
+            msgs.push({ role: 'tool', tool_call_id: tc.id, content: JSON.stringify(result) });
+          }
+          continue;
         }
+
+        reply = (msg.content ?? '').trim();
         break;
-      case 'gemini':
-        text = await callGemini(env.GEMINI_API_KEY!, opt.model, messages, options.maxTokens, json);
-        break;
-      case 'groq':
-        text = await callOpenAiCompatible(
-          'https://api.groq.com/openai/v1/chat/completions',
-          env.GROQ_API_KEY!,
-          opt.model,
-          messages,
-          options.maxTokens,
-          json,
-          'max_tokens'
+      }
+    } else if (opt.provider === 'gemini') {
+      const contents: Array<Record<string, unknown>> = history.map((m) => ({
+        role: m.role === 'assistant' ? 'model' : 'user',
+        parts: [{ text: m.content }],
+      }));
+
+      for (let turn = 0; turn < 3; turn++) {
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${opt.model}:generateContent`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY! },
+            body: JSON.stringify({
+              systemInstruction: { parts: [{ text: systemPrompt }] },
+              contents,
+              tools: GEMINI_TOOLS,
+              generationConfig: { maxOutputTokens: 700 },
+            }),
+          }
         );
+        if (!res.ok) throw new Error(`Gemini HTTP ${res.status}: ${(await res.text()).slice(0, 180)}`);
+        const data = (await res.json()) as {
+          candidates?: Array<{
+            content?: {
+              parts?: Array<{ text?: string; functionCall?: { name: string; args?: Record<string, unknown> } }>;
+            };
+          }>;
+        };
+        const parts = data.candidates?.[0]?.content?.parts ?? [];
+        const fnCalls = parts.filter((p) => p.functionCall);
+        if (fnCalls.length > 0) {
+          contents.push({ role: 'model', parts });
+          const fnResponses: Array<Record<string, unknown>> = [];
+          for (const p of fnCalls) {
+            const fc = p.functionCall!;
+            const { result, executed: ex } = await executeSingleTool(
+              env.DB,
+              { name: fc.name, args: fc.args ?? {} },
+              ctx,
+              now
+            );
+            if (ex) executed.push(ex);
+            fnResponses.push({ functionResponse: { name: fc.name, response: result } });
+          }
+          contents.push({ role: 'user', parts: fnResponses });
+          continue;
+        }
+        reply = parts.map((p) => p.text ?? '').join('').trim();
         break;
-      case 'openrouter':
-        text = await callOpenAiCompatible(
-          'https://openrouter.ai/api/v1/chat/completions',
-          env.OPENROUTER_API_KEY!,
+      }
+    } else if (opt.provider === 'anthropic') {
+      const msgs: Array<Record<string, unknown>> = history.map((m) => ({
+        role: m.role,
+        content: m.content,
+      }));
+
+      for (let turn = 0; turn < 3; turn++) {
+        const res = await fetch('https://api.anthropic.com/v1/messages', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-api-key': env.ANTHROPIC_API_KEY!,
+            'anthropic-version': '2023-06-01',
+          },
+          body: JSON.stringify({
+            model: opt.model,
+            system: systemPrompt,
+            tools: ANTHROPIC_TOOLS,
+            max_tokens: 700,
+            messages: msgs,
+          }),
+        });
+        if (!res.ok) throw new Error(`Anthropic HTTP ${res.status}: ${(await res.text()).slice(0, 180)}`);
+        const data = (await res.json()) as {
+          content?: Array<{ type: string; text?: string; id?: string; name?: string; input?: Record<string, unknown> }>;
+        };
+        const blocks = data.content ?? [];
+        const toolUses = blocks.filter((b) => b.type === 'tool_use');
+        if (toolUses.length > 0) {
+          msgs.push({ role: 'assistant', content: blocks });
+          const toolResults: Array<Record<string, unknown>> = [];
+          for (const tu of toolUses) {
+            const { result, executed: ex } = await executeSingleTool(
+              env.DB,
+              { name: tu.name!, args: tu.input ?? {} },
+              ctx,
+              now
+            );
+            if (ex) executed.push(ex);
+            toolResults.push({ type: 'tool_result', tool_use_id: tu.id, content: JSON.stringify(result) });
+          }
+          msgs.push({ role: 'user', content: toolResults });
+          continue;
+        }
+        reply = blocks.filter((b) => b.type === 'text').map((b) => b.text ?? '').join('').trim();
+        break;
+      }
+    } else {
+      // Cloudflare Workers AI native tool calling
+      const ai = env.AI as unknown as {
+        run: (model: string, input: Record<string, unknown>) => Promise<{
+          response?: string;
+          tool_calls?: Array<{ name: string; arguments?: Record<string, unknown> | string }>;
+        }>;
+      };
+      const msgs: Array<Record<string, unknown>> = [
+        { role: 'system', content: systemPrompt },
+        ...history,
+      ];
+      const first = await ai.run(opt.model, {
+        messages: msgs,
+        tools: OPENAI_TOOLS,
+        max_tokens: 550,
+      });
+      if (first.tool_calls && first.tool_calls.length > 0) {
+        const resultsSummary: string[] = [];
+        for (const tc of first.tool_calls) {
+          const parsedArgs: Record<string, unknown> =
+            typeof tc.arguments === 'string'
+              ? (() => {
+                  try {
+                    return JSON.parse(tc.arguments);
+                  } catch {
+                    return {};
+                  }
+                })()
+              : (tc.arguments ?? {});
+          const call: HarmonToolCall = { name: tc.name, args: parsedArgs };
+          const { result, executed: ex } = await executeSingleTool(env.DB, call, ctx, now);
+          if (ex) executed.push(ex);
+          resultsSummary.push(`${tc.name} => ${JSON.stringify(result)}`);
+        }
+        reply = await runWorkersAi(
+          env,
           opt.model,
-          messages,
-          options.maxTokens,
-          false,
-          'max_tokens'
+          [
+            { role: 'system', content: systemPrompt },
+            ...history,
+            { role: 'assistant', content: `Resultados ejecutados en la base de datos:\n${resultsSummary.join('\n')}` },
+            { role: 'user', content: 'Confirma brevemente a Christopher los cambios realizados.' },
+          ],
+          350
         );
-        break;
-      case 'openai':
-        text = await callOpenAiCompatible(
-          'https://api.openai.com/v1/chat/completions',
-          env.OPENAI_API_KEY!,
-          opt.model,
-          messages,
-          options.maxTokens * 3,
-          json,
-          'max_completion_tokens'
-        );
-        break;
-      case 'anthropic':
-        text = await callAnthropic(env.ANTHROPIC_API_KEY!, opt.model, messages, options.maxTokens);
-        break;
+      } else {
+        reply = (first.response ?? '').trim();
+      }
     }
 
     const durationMs = Date.now() - started;
-    const approxOut = Math.ceil(text.length / 4);
-    const costUsd =
-      opt.tier === 'PAID'
-        ? (approxIn * (opt.priceInPerM ?? 0) + approxOut * (opt.priceOutPerM ?? 0)) / 1_000_000
-        : 0;
-
     await logUsage(env.DB, {
-      agentId: options.agentId ?? 'ceo',
+      agentId: 'ceo',
       provider: opt.provider,
       model: opt.model,
       durationMs,
       status: 'SUCCESS',
-      approxIn,
-      approxOut,
+      approxIn: Math.ceil((systemPrompt.length + history.reduce((a, m) => a + m.content.length, 0)) / 4),
+      approxOut: Math.ceil(reply.length / 4),
       tier: opt.tier === 'PAID' ? 'TIER_1_ECON' : 'TIER_0_FREE',
-      costUsd,
     });
-    return { text, durationMs };
+
+    return { reply, executed, durationMs };
   } catch (err) {
     await logUsage(env.DB, {
-      agentId: options.agentId ?? 'ceo',
+      agentId: 'ceo',
       provider: opt.provider,
       model: opt.model,
       durationMs: Date.now() - started,
       status: 'ERROR',
       errorMessage: (err as Error).message,
-      approxIn,
+      approxIn: 0,
       approxOut: 0,
     });
     throw err;
