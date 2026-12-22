@@ -97,7 +97,7 @@ export function OverviewPage() {
   const [archivedMessages, setArchivedMessages] = useState<ChatMessage[]>([]);
   const [models, setModels] = useState<ModelOption[]>([]);
   const [selectedModelKey, setSelectedModelKey] = useState<string>(
-    () => localStorage.getItem('orquesta_model_key') || 'groq-llama-3.3-70b'
+    () => localStorage.getItem('orquesta_model_key') || 'groq-gpt-oss-120b'
   );
 
   const [input, setInput] = useState('');
@@ -142,8 +142,11 @@ export function OverviewPage() {
     setArchivedCount(chatRes.archived_count ?? 0);
     setMemoryCount(chatRes.memories.length);
     setModels(modelsRes.models);
-    if (!localStorage.getItem('orquesta_model_key') && modelsRes.defaultModelKey) {
+    const savedKey = localStorage.getItem('orquesta_model_key');
+    const savedStillValid = savedKey && modelsRes.models.some((m) => m.key === savedKey && m.available);
+    if (!savedStillValid && modelsRes.defaultModelKey) {
       setSelectedModelKey(modelsRes.defaultModelKey);
+      localStorage.setItem('orquesta_model_key', modelsRes.defaultModelKey);
     }
     setFocusTasks(
       tasksRes.tasks

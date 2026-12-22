@@ -32,14 +32,34 @@ export interface ModelOption {
 
 export const MODEL_OPTIONS: ModelOption[] = [
   {
-    key: 'groq-llama-3.3-70b',
-    label: 'Llama 3.3 70B (Groq)',
+    key: 'groq-gpt-oss-120b',
+    label: 'GPT-OSS 120B (Groq)',
     provider: 'groq',
-    model: 'llama-3.3-70b-versatile',
+    model: 'openai/gpt-oss-120b',
+    tier: 'FREE',
+    speed: 'Potente',
+    secret: 'GROQ_API_KEY',
+    description: 'Groq Free · 120B ultra rápido + Tool Calling nativo',
+  },
+  {
+    key: 'groq-qwen-3.8-27b',
+    label: 'Qwen 3.8 27B (Groq)',
+    provider: 'groq',
+    model: 'qwen/qwen3.8-27b',
     tier: 'FREE',
     speed: 'Rápido',
     secret: 'GROQ_API_KEY',
-    description: 'Groq Free · Ultra rápido (<1s) + Tool Calling nativo',
+    description: 'Groq Free · Excelente español y rapidez',
+  },
+  {
+    key: 'groq-gpt-oss-20b',
+    label: 'GPT-OSS 20B (Groq)',
+    provider: 'groq',
+    model: 'openai/gpt-oss-20b',
+    tier: 'FREE',
+    speed: 'Rápido',
+    secret: 'GROQ_API_KEY',
+    description: 'Groq Free · Respuesta casi instantánea',
   },
   {
     key: 'gemini-flash',
@@ -112,7 +132,7 @@ export function isModelAvailable(env: Env, opt: ModelOption): boolean {
 
 export function getDefaultModelKey(env: Env): string {
   if (env.GEMINI_API_KEY) return 'gemini-flash';
-  if (env.GROQ_API_KEY) return 'groq-llama-3.3-70b';
+  if (env.GROQ_API_KEY) return 'groq-gpt-oss-120b';
   return 'wai-llama-3.3-70b';
 }
 
