@@ -210,7 +210,7 @@ export async function runHarmonWithTools(
             messages: msgs,
             tools: OPENAI_TOOLS,
             tool_choice: 'auto',
-            max_tokens: 600,
+            max_tokens: 3000,
           }),
         });
         if (!res.ok) throw new Error(`${opt.label} HTTP ${res.status}: ${(await res.text()).slice(0, 180)}`);
@@ -236,7 +236,7 @@ export async function runHarmonWithTools(
               args = {};
             }
             const { result, executed: ex } = await executeSingleTool(
-              env.DB,
+              env,
               { name: tc.function.name, args },
               ctx,
               now
@@ -286,7 +286,7 @@ export async function runHarmonWithTools(
           for (const p of fnCalls) {
             const fc = p.functionCall!;
             const { result, executed: ex } = await executeSingleTool(
-              env.DB,
+              env,
               { name: fc.name, args: fc.args ?? {} },
               ctx,
               now
@@ -333,7 +333,7 @@ export async function runHarmonWithTools(
           const toolResults: Array<Record<string, unknown>> = [];
           for (const tu of toolUses) {
             const { result, executed: ex } = await executeSingleTool(
-              env.DB,
+              env,
               { name: tu.name!, args: tu.input ?? {} },
               ctx,
               now
@@ -378,7 +378,7 @@ export async function runHarmonWithTools(
                 })()
               : (tc.arguments ?? {});
           const call: HarmonToolCall = { name: tc.name, args: parsedArgs };
-          const { result, executed: ex } = await executeSingleTool(env.DB, call, ctx, now);
+          const { result, executed: ex } = await executeSingleTool(env, call, ctx, now);
           if (ex) executed.push(ex);
           resultsSummary.push(`${tc.name} => ${JSON.stringify(result)}`);
         }

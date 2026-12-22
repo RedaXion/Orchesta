@@ -285,7 +285,7 @@ chatRouter.post('/', async (c) => {
   if (executed.length === 0) {
     const fallbacks = detectFallbackActions(storedUserContent, ctx.tasks, ctx.finances);
     for (const fb of fallbacks) {
-      const { executed: ex } = await executeSingleTool(c.env.DB, fb, ctx, now);
+      const { executed: ex } = await executeSingleTool(c.env, fb, ctx, now);
       if (ex) executed.push(ex);
     }
   }

@@ -1,4 +1,6 @@
+import type { Env } from '../types/env';
 import { newId } from '../lib/ids';
+import { callTier0Llm } from '../lib/llm';
 
 export interface HarmonToolCall {
   name: string;
@@ -177,51 +179,27 @@ export const HARMON_TOOL_DEFINITIONS = [
   },
   {
     name: 'generate_presentation',
-    description: 'Genera una presentación de diapositivas profesional (descargable como PowerPoint .pptx y PDF) sobre cualquier tema médico, ministerial o proyecto.',
+    description: 'Genera una presentación de diapositivas profesional (.pptx y PDF). Solo pasa el título y el tema detallado; el motor redacta todas las diapositivas.',
     parameters: {
       type: 'object',
       properties: {
         title: { type: 'string', description: 'Título principal de la presentación' },
-        subtitle: { type: 'string', description: 'Subtítulo o contexto' },
-        slides: {
-          type: 'array',
-          description: 'Lista de 5 a 10 diapositivas bien estructuradas',
-          items: {
-            type: 'object',
-            properties: {
-              title: { type: 'string' },
-              bullets: { type: 'array', items: { type: 'string' } },
-              note: { type: 'string' },
-            },
-            required: ['title', 'bullets'],
-          },
-        },
+        topic: { type: 'string', description: 'Tema, enfoque clínico/técnico y puntos clave a cubrir' },
+        slide_count: { type: 'number', description: 'Cantidad de diapositivas (default 7)' },
       },
-      required: ['title', 'slides'],
+      required: ['title', 'topic'],
     },
   },
   {
     name: 'generate_pdf_report',
-    description: 'Genera un documento / informe ejecutivo o guía de estudio estructurada lista para abrir y exportar como PDF.',
+    description: 'Genera un informe o guía profesional lista para descargar en PDF. Solo pasa el título y el tema; el motor redacta todo el documento en profundidad.',
     parameters: {
       type: 'object',
       properties: {
         title: { type: 'string', description: 'Título del informe o guía PDF' },
-        subtitle: { type: 'string', description: 'Subtítulo o fecha/contexto' },
-        sections: {
-          type: 'array',
-          description: 'Secciones detalladas del documento',
-          items: {
-            type: 'object',
-            properties: {
-              heading: { type: 'string' },
-              body: { type: 'string' },
-            },
-            required: ['heading', 'body'],
-          },
-        },
+        topic: { type: 'string', description: 'Tema, enfoque, guías clínicas o extensión deseada' },
       },
-      required: ['title', 'sections'],
+      required: ['title', 'topic'],
     },
   },
 ] as const;
@@ -322,16 +300,54 @@ export function detectFallbackActions(
   return calls;
 }
 
+async function generateRichJson(env: Env, systemPrompt: string, userPrompt: string): Promise<Record<string, unknown>> {
+  let raw = '';
+  if (env.GROQ_API_KEY) {
+    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env.GROQ_API_KEY}` },
+      body: JSON.stringify({
+        model: 'openai/gpt-oss-120b',
+        response_format: { type: 'json_object' },
+        max_tokens: 3200,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt },
+        ],
+      }),
+    });
+    if (res.ok) {
+      const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+      raw = data.choices?.[0]?.message?.content?.trim() ?? '';
+    }
+  }
+  if (!raw) {
+    const fallback = await callTier0Llm(
+      env,
+      [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt },
+      ],
+      { maxTokens: 2000, speed: 'smart' }
+    );
+    raw = fallback.text;
+  }
+  const match = raw.match(/\{[\s\S]*\}/);
+  if (!match) throw new Error('El generador no devolvió JSON válido.');
+  return JSON.parse(match[0]) as Record<string, unknown>;
+}
+
 /**
  * Executes a single Harmon tool call against Cloudflare D1 and returns both
  * the structured tool result (sent back to the LLM) and an ExecutedAction badge for the UI.
  */
 export async function executeSingleTool(
-  db: D1Database,
+  env: Env,
   call: HarmonToolCall,
   ctx: { tasks: TaskCtx[]; finances: FinanceCtx[] },
   now: string
 ): Promise<{ result: Record<string, unknown>; executed: ExecutedAction | null }> {
+  const db = env.DB;
   const args = call.args ?? {};
 
   switch (call.name) {
@@ -632,13 +648,19 @@ export async function executeSingleTool(
 
     case 'generate_presentation': {
       const title = String(args.title ?? '').trim();
-      const subtitle = String(args.subtitle ?? 'Preparado por Harmon · Orquesta').trim();
-      const slides = Array.isArray(args.slides) ? args.slides : [];
-      if (!title || slides.length === 0) {
-        return { result: { ok: false, error: 'title y slides son requeridos' }, executed: null };
-      }
+      const topic = String(args.topic ?? title).trim();
+      const slideCount = Math.min(10, Math.max(4, Math.round(Number(args.slide_count ?? 7))));
+      if (!title) return { result: { ok: false, error: 'title requerido' }, executed: null };
+
+      const doc = await generateRichJson(
+        env,
+        `Eres un diseñador de presentaciones médicas y ejecutivas de nivel Apple/McKinsey. Responde SOLO JSON válido con esta estructura exacta: {"title":"...","subtitle":"...","slides":[{"title":"...","bullets":["punto concreto 1","punto concreto 2","punto concreto 3","punto concreto 4"],"note":"nota breve del orador"}]}. Todo en español impecable, riguroso y actualizado.`,
+        `Crea una presentación de ${slideCount} diapositivas titulada "${title}". Enfoque y contenido solicitado: ${topic}.`
+      );
+      const slides = Array.isArray(doc.slides) ? doc.slides : [];
+      const subtitle = String(doc.subtitle ?? 'Preparado por Harmon · Orquesta');
       const artId = newId('art');
-      const payload = JSON.stringify({ title, subtitle, slides });
+      const payload = JSON.stringify({ title: String(doc.title ?? title), subtitle, slides });
       const projectRow = await db.prepare(`SELECT id FROM projects ORDER BY priority DESC LIMIT 1`).first<{ id: string }>();
       const projectId = projectRow?.id ?? 'prj_internado_mi';
       await db
@@ -669,13 +691,18 @@ export async function executeSingleTool(
 
     case 'generate_pdf_report': {
       const title = String(args.title ?? '').trim();
-      const subtitle = String(args.subtitle ?? 'Documento generado por Harmon · Orquesta').trim();
-      const sections = Array.isArray(args.sections) ? args.sections : [];
-      if (!title || sections.length === 0) {
-        return { result: { ok: false, error: 'title y sections son requeridos' }, executed: null };
-      }
+      const topic = String(args.topic ?? title).trim();
+      if (!title) return { result: { ok: false, error: 'title requerido' }, executed: null };
+
+      const doc = await generateRichJson(
+        env,
+        `Eres un redactor médico y ejecutivo de excelencia. Responde SOLO JSON válido con esta estructura exacta: {"title":"...","subtitle":"...","sections":[{"heading":"1. Título de sección","body":"contenido claro, riguroso, con viñetas (•) y datos clínicos/técnicos concretos"}]}. Genera entre 5 y 7 secciones bien desarrolladas (~2 páginas limpias) en español impecable.`,
+        `Redacta un documento profesional listo para PDF titulado "${title}". Tema y requisitos: ${topic}.`
+      );
+      const sections = Array.isArray(doc.sections) ? doc.sections : [];
+      const subtitle = String(doc.subtitle ?? 'Documento generado por Harmon · Orquesta');
       const artId = newId('art');
-      const payload = JSON.stringify({ title, subtitle, sections });
+      const payload = JSON.stringify({ title: String(doc.title ?? title), subtitle, sections });
       const projectRow = await db.prepare(`SELECT id FROM projects ORDER BY priority DESC LIMIT 1`).first<{ id: string }>();
       const projectId = projectRow?.id ?? 'prj_internado_mi';
       await db

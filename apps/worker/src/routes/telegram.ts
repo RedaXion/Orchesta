@@ -44,9 +44,22 @@ telegramRouter.post('/webhook', async (c) => {
   const text = (update?.message?.text ?? '').trim();
   if (!chatId || !text) return c.json({ ok: true });
 
-  // Strict owner whitelist
-  if (c.env.OWNER_TELEGRAM_CHAT_ID && chatId !== c.env.OWNER_TELEGRAM_CHAT_ID) {
+  // Strict owner whitelist (auto-claims on owner's very first /start if not yet bound)
+  const storedOwner = await c.env.DB.prepare(
+    `SELECT value_json FROM system_settings WHERE key = 'telegram.owner_chat_id'`
+  ).first<{ value_json: string }>();
+  const ownerChatId = c.env.OWNER_TELEGRAM_CHAT_ID || (storedOwner ? JSON.parse(storedOwner.value_json) : '');
+
+  if (ownerChatId && chatId !== String(ownerChatId)) {
     return c.json({ ok: true });
+  }
+  if (!ownerChatId) {
+    await c.env.DB.prepare(
+      `INSERT INTO system_settings (key, value_json, updated_at) VALUES ('telegram.owner_chat_id', ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
+    )
+      .bind(JSON.stringify(chatId), nowIso())
+      .run();
   }
 
   // Fast built-in commands
