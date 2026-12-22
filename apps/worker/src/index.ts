@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { cors } from 'hono/cors';
 import type { TaskQueueMessage } from '@orchesta/shared';
 import type { Env } from './types/env';
 import { requireAuth } from './middleware/auth';
@@ -8,6 +9,10 @@ import { agentsRouter } from './routes/agents';
 import { schedulesRouter } from './routes/schedules';
 import { approvalsRouter } from './routes/approvals';
 import { systemRouter } from './routes/system';
+import { chatRouter } from './routes/chat';
+import { personalTasksRouter } from './routes/personal-tasks';
+import { inboxRouter } from './routes/inbox';
+import { graphsRouter } from './routes/graphs';
 import { runMasterHeartbeat } from './engine/cron';
 import { isGlobalPaused } from './lib/audit';
 import { nowIso } from './lib/ids';
@@ -15,6 +20,16 @@ import { nowIso } from './lib/ids';
 export { AgentTaskWorkflow } from './engine/workflow';
 
 const app = new Hono<{ Bindings: Env }>();
+
+// Enable CORS for Cloudflare Pages Dashboard & local Vite dev server
+app.use(
+  '/api/*',
+  cors({
+    origin: '*',
+    allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowHeaders: ['Content-Type', 'Authorization', 'Cf-Access-Jwt-Assertion'],
+  })
+);
 
 // Root status page (full interactive Dashboard will be deployed on Cloudflare Pages in Phase 4)
 app.get('/', (c) => {
@@ -73,14 +88,23 @@ app.get('/health', (c) => {
 
 // Authenticated Control Plane API
 app.use('/api/*', requireAuth);
+app.route('/api/projects', graphsRouter);
 app.route('/api/projects', projectsRouter);
 app.route('/api/tasks', tasksRouter);
 app.route('/api/agents', agentsRouter);
 app.route('/api/schedules', schedulesRouter);
 app.route('/api/approvals', approvalsRouter);
 app.route('/api/system', systemRouter);
+app.route('/api/chat', chatRouter);
+app.route('/api/personal-tasks', personalTasksRouter);
+app.route('/api/inbox', inboxRouter);
 
 app.notFound((c) => c.json({ error: 'Not Found' }, 404));
+
+app.onError((err, c) => {
+  console.error('Unhandled Worker error:', err);
+  return c.json({ error: err.message || 'Internal Server Error' }, 500);
+});
 
 export default {
   fetch: app.fetch,

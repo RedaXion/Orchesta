@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { computeNextRunUtc } from '../src/lib/cron-parser';
 import { newId, sha256Hex } from '../src/lib/ids';
+import { buildDefaultStarterGraph, topologicalSort } from '../src/engine/graph-runner';
 
 describe('Cron Parser (Master Heartbeat Scheduler)', () => {
   it('computes every-5-minutes schedule accurately', () => {
@@ -34,5 +35,20 @@ describe('ID and Hashing Helpers', () => {
     const h2 = await sha256Hex('web_search:{"q":"ai agents"}');
     expect(h1).toBe(h2);
     expect(h1.length).toBe(64);
+  });
+});
+
+describe('n8n-Style Project Graph Topological Sort', () => {
+  it('orders the starter DAG from trigger to output', () => {
+    const { nodes, edges } = buildDefaultStarterGraph('Demo', 'Objetivo');
+    const ordered = topologicalSort(nodes, edges);
+    expect(ordered[0].id).toBe('node_trigger');
+    expect(ordered[ordered.length - 1].id).toBe('node_output');
+  });
+
+  it('rejects circular graphs to prevent infinite loops', () => {
+    const { nodes, edges } = buildDefaultStarterGraph('Demo', 'Objetivo');
+    edges.push({ id: 'cycle', source: 'node_output', target: 'node_ceo' });
+    expect(() => topologicalSort(nodes, edges)).toThrow(/ciclo infinito/i);
   });
 });

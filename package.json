@@ -2,6 +2,7 @@
   "name": "orchesta",
   "version": "0.1.0",
   "private": true,
+  "browserslist": ["defaults"],
   "description": "Orchesta — Autonomous AI Company hosted on Cloudflare Serverless",
   "workspaces": [
     "apps/*",
