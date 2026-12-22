@@ -175,6 +175,55 @@ export const HARMON_TOOL_DEFINITIONS = [
       required: ['to', 'subject', 'body'],
     },
   },
+  {
+    name: 'generate_presentation',
+    description: 'Genera una presentación de diapositivas profesional (descargable como PowerPoint .pptx y PDF) sobre cualquier tema médico, ministerial o proyecto.',
+    parameters: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: 'Título principal de la presentación' },
+        subtitle: { type: 'string', description: 'Subtítulo o contexto' },
+        slides: {
+          type: 'array',
+          description: 'Lista de 5 a 10 diapositivas bien estructuradas',
+          items: {
+            type: 'object',
+            properties: {
+              title: { type: 'string' },
+              bullets: { type: 'array', items: { type: 'string' } },
+              note: { type: 'string' },
+            },
+            required: ['title', 'bullets'],
+          },
+        },
+      },
+      required: ['title', 'slides'],
+    },
+  },
+  {
+    name: 'generate_pdf_report',
+    description: 'Genera un documento / informe ejecutivo o guía de estudio estructurada lista para abrir y exportar como PDF.',
+    parameters: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: 'Título del informe o guía PDF' },
+        subtitle: { type: 'string', description: 'Subtítulo o fecha/contexto' },
+        sections: {
+          type: 'array',
+          description: 'Secciones detalladas del documento',
+          items: {
+            type: 'object',
+            properties: {
+              heading: { type: 'string' },
+              body: { type: 'string' },
+            },
+            required: ['heading', 'body'],
+          },
+        },
+      },
+      required: ['title', 'sections'],
+    },
+  },
 ] as const;
 
 const STOPWORDS = new Set([
@@ -577,6 +626,80 @@ export async function executeSingleTool(
           type: 'CREATE_EMAIL_DRAFT',
           label: `Borrador Gmail encolado para ${to}: ${subject.slice(0, 40)}`,
           resourceId: actId,
+        },
+      };
+    }
+
+    case 'generate_presentation': {
+      const title = String(args.title ?? '').trim();
+      const subtitle = String(args.subtitle ?? 'Preparado por Harmon · Orquesta').trim();
+      const slides = Array.isArray(args.slides) ? args.slides : [];
+      if (!title || slides.length === 0) {
+        return { result: { ok: false, error: 'title y slides son requeridos' }, executed: null };
+      }
+      const artId = newId('art');
+      const payload = JSON.stringify({ title, subtitle, slides });
+      const projectRow = await db.prepare(`SELECT id FROM projects ORDER BY priority DESC LIMIT 1`).first<{ id: string }>();
+      const projectId = projectRow?.id ?? 'prj_internado_mi';
+      await db
+        .prepare(
+          `INSERT INTO artifacts (id, project_id, created_by_agent_id, title, artifact_type, mime_type, r2_key, size_bytes, summary, content, created_at)
+           VALUES (?, ?, 'ceo', ?, 'PRESENTATION', 'application/json', ?, ?, ?, ?, ?)`
+        )
+        .bind(
+          artId,
+          projectId,
+          title.slice(0, 140),
+          `presentations/${artId}.json`,
+          new TextEncoder().encode(payload).byteLength,
+          `Presentación de ${slides.length} diapositivas: ${subtitle.slice(0, 140)}`,
+          payload,
+          now
+        )
+        .run();
+      return {
+        result: { ok: true, artifact_id: artId, title, slide_count: slides.length },
+        executed: {
+          type: 'ARTIFACT_PRESENTATION',
+          label: `PPT listo (${slides.length} slides): ${title}`,
+          resourceId: artId,
+        },
+      };
+    }
+
+    case 'generate_pdf_report': {
+      const title = String(args.title ?? '').trim();
+      const subtitle = String(args.subtitle ?? 'Documento generado por Harmon · Orquesta').trim();
+      const sections = Array.isArray(args.sections) ? args.sections : [];
+      if (!title || sections.length === 0) {
+        return { result: { ok: false, error: 'title y sections son requeridos' }, executed: null };
+      }
+      const artId = newId('art');
+      const payload = JSON.stringify({ title, subtitle, sections });
+      const projectRow = await db.prepare(`SELECT id FROM projects ORDER BY priority DESC LIMIT 1`).first<{ id: string }>();
+      const projectId = projectRow?.id ?? 'prj_internado_mi';
+      await db
+        .prepare(
+          `INSERT INTO artifacts (id, project_id, created_by_agent_id, title, artifact_type, mime_type, r2_key, size_bytes, summary, content, created_at)
+           VALUES (?, ?, 'ceo', ?, 'PDF_REPORT', 'application/json', ?, ?, ?, ?, ?)`
+        )
+        .bind(
+          artId,
+          projectId,
+          title.slice(0, 140),
+          `reports/${artId}.json`,
+          new TextEncoder().encode(payload).byteLength,
+          `Informe PDF (${sections.length} secciones): ${subtitle.slice(0, 140)}`,
+          payload,
+          now
+        )
+        .run();
+      return {
+        result: { ok: true, artifact_id: artId, title, section_count: sections.length },
+        executed: {
+          type: 'ARTIFACT_PDF',
+          label: `PDF listo (${sections.length} secciones): ${title}`,
+          resourceId: artId,
         },
       };
     }

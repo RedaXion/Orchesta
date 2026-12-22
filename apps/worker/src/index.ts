@@ -14,6 +14,8 @@ import { personalTasksRouter } from './routes/personal-tasks';
 import { inboxRouter } from './routes/inbox';
 import { graphsRouter } from './routes/graphs';
 import { financesRouter } from './routes/finances';
+import { artifactsRouter } from './routes/artifacts';
+import { telegramRouter } from './routes/telegram';
 import { runMasterHeartbeat } from './engine/cron';
 import { isGlobalPaused } from './lib/audit';
 import { nowIso } from './lib/ids';
@@ -87,6 +89,9 @@ app.get('/health', (c) => {
   });
 });
 
+// Telegram Bot Webhook (authenticated via X-Telegram-Bot-Api-Secret-Token + Owner Chat ID)
+app.route('/api/telegram', telegramRouter);
+
 // Authenticated Control Plane API
 app.use('/api/*', requireAuth);
 app.route('/api/projects', graphsRouter);
@@ -100,6 +105,7 @@ app.route('/api/chat', chatRouter);
 app.route('/api/personal-tasks', personalTasksRouter);
 app.route('/api/inbox', inboxRouter);
 app.route('/api/finances', financesRouter);
+app.route('/api/artifacts', artifactsRouter);
 
 app.notFound((c) => c.json({ error: 'Not Found' }, 404));
 

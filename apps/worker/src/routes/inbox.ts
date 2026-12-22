@@ -169,14 +169,22 @@ inboxRouter.post('/sync-batch', async (c) => {
       // Fallback to snippet
     }
 
+    const detectedProvider: 'GMAIL' | 'OUTLOOK' =
+      data.provider === 'OUTLOOK' ||
+      /uv\.cl/i.test(data.sender) ||
+      /estudiantes\.uv\.cl/i.test(data.body_text) ||
+      /estudiantes\.uv\.cl/i.test(data.subject)
+        ? 'OUTLOOK'
+        : 'GMAIL';
+
     await c.env.DB.prepare(
       `INSERT INTO emails (id, provider, account_email, external_id, sender, subject, snippet, body_text, ai_summary, urgency, action_extracted, received_at, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
       .bind(
         newId('eml'),
-        data.provider,
-        data.account_email,
+        detectedProvider,
+        detectedProvider === 'OUTLOOK' ? 'estudiantes.uv.cl' : data.account_email,
         data.external_id,
         data.sender,
         data.subject,

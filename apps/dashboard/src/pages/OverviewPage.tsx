@@ -22,6 +22,7 @@ import {
   Cpu,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { ArtifactViewerModal } from '../components/ArtifactViewerModal';
 
 interface ChatMessage {
   id: string;
@@ -94,6 +95,7 @@ export function OverviewPage() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [archivedCount, setArchivedCount] = useState(0);
   const [showHistory, setShowHistory] = useState(false);
+  const [openArtifactId, setOpenArtifactId] = useState<string | null>(null);
   const [archivedMessages, setArchivedMessages] = useState<ChatMessage[]>([]);
   const [models, setModels] = useState<ModelOption[]>([]);
   const [selectedModelKey, setSelectedModelKey] = useState<string>(
@@ -468,7 +470,7 @@ export function OverviewPage() {
             )}
 
             {messages.map((m) => {
-              const parsedActions: Array<{ label: string }> =
+              const parsedActions: Array<{ type?: string; label: string; resourceId?: string }> =
                 m.actions ??
                 (() => {
                   try {
@@ -494,14 +496,26 @@ export function OverviewPage() {
                   </div>
                   {parsedActions.length > 0 && (
                     <div className="flex flex-wrap gap-1.5 mt-1.5">
-                      {parsedActions.map((a, i) => (
-                        <span
-                          key={i}
-                          className="text-[11px] px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
-                        >
-                          ✓ {a.label}
-                        </span>
-                      ))}
+                      {parsedActions.map((a, i) => {
+                        const isDoc =
+                          (a.type === 'ARTIFACT_PRESENTATION' || a.type === 'ARTIFACT_PDF') && a.resourceId;
+                        return isDoc ? (
+                          <button
+                            key={i}
+                            onClick={() => setOpenArtifactId(a.resourceId!)}
+                            className="text-[11px] px-3 py-1 rounded-full bg-amber-400/20 hover:bg-amber-400/30 text-amber-200 border border-amber-400/40 font-medium transition-colors"
+                          >
+                            ⬇ Abrir / Descargar: {a.label}
+                          </button>
+                        ) : (
+                          <span
+                            key={i}
+                            className="text-[11px] px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
+                          >
+                            ✓ {a.label}
+                          </span>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -737,6 +751,11 @@ export function OverviewPage() {
           </Link>
         </aside>
       </div>
+
+      {/* Presentation / PDF Viewer Modal */}
+      {openArtifactId && (
+        <ArtifactViewerModal artifactId={openArtifactId} onClose={() => setOpenArtifactId(null)} />
+      )}
 
       {/* Archived Chat History Modal */}
       {showHistory && (

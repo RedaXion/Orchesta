@@ -395,21 +395,34 @@ export function InboxPage() {
               {/* Outlook UV */}
               <div className="space-y-2 pt-3 border-t border-white/10">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-semibold text-white">2. Outlook @estudiantes.uv.cl (Power Automate — 2 min)</h3>
-                  <button
-                    onClick={() => copyCode('outlook', outlookPowerAutomateJson)}
-                    className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center gap-1"
-                  >
-                    {copied === 'outlook' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                    {copied === 'outlook' ? 'Copiado' : 'Copiar JSON'}
-                  </button>
+                  <h3 className="text-sm font-semibold text-white">2. Outlook @estudiantes.uv.cl (20 segundos, $0)</h3>
                 </div>
-                <p className="text-zinc-400">
-                  En tu cuenta UV abre <strong>make.powerautomate.com</strong> → Crear flujo de nube automatizado → Trigger: <strong>"Cuando llega un correo electrónico nuevo (V3)"</strong> → Acción: <strong>HTTP POST</strong> a <code>{apiBase}/api/inbox/ingest</code> con header <code>Authorization: Bearer TU_ADMIN_API_KEY</code> y este Body:
+                <p className="text-zinc-300">
+                  <strong>Método más fácil (100% gratis, sin Power Automate Premium):</strong>
                 </p>
-                <pre className="p-3 rounded-xl bg-zinc-950 border border-white/10 overflow-x-auto text-[11px] text-zinc-200">
-                  {outlookPowerAutomateJson}
-                </pre>
+                <ol className="list-decimal pl-5 space-y-1 text-zinc-400">
+                  <li>Abre tu Outlook web universitario (<strong>outlook.office.com</strong>).</li>
+                  <li>Haz clic en el engranaje <strong>Configuración</strong> (arriba derecha) → <strong>Correo</strong> → <strong>Reenvío e IMAP</strong> (o <strong>Reglas</strong>).</li>
+                  <li>Activa <strong>Habilitar reenvío</strong> hacia <code>chris.rodval@gmail.com</code> y marca <strong>"Conservar una copia de los mensajes reenviados"</strong>.</li>
+                  <li>¡Listo! Tu Google Apps Script los recibirá automáticamente y <strong>Orquesta los etiquetará como OUTLOOK (UV)</strong> al detectar el dominio <code>uv.cl</code>.</li>
+                </ol>
+                <details className="pt-2">
+                  <summary className="cursor-pointer text-zinc-400 hover:text-white">
+                    Alternativa avanzada: Power Automate JSON
+                  </summary>
+                  <div className="mt-2 space-y-2">
+                    <button
+                      onClick={() => copyCode('outlook', outlookPowerAutomateJson)}
+                      className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center gap-1"
+                    >
+                      {copied === 'outlook' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                      {copied === 'outlook' ? 'Copiado' : 'Copiar JSON'}
+                    </button>
+                    <pre className="p-3 rounded-xl bg-zinc-950 border border-white/10 overflow-x-auto text-[11px] text-zinc-200">
+                      {outlookPowerAutomateJson}
+                    </pre>
+                  </div>
+                </details>
               </div>
             </div>
           </div>
