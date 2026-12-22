@@ -40,8 +40,8 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
             <Sparkles className="w-5 h-5 text-slate-950" />
           </div>
           <div>
-            <h1 className="text-lg font-semibold text-white">Orchesta Control Plane</h1>
-            <p className="text-xs text-slate-400">Acceso privado a tu compañía autónoma</p>
+            <h1 className="text-lg font-semibold text-white">Orquesta</h1>
+            <p className="text-xs text-zinc-400">Acceso privado al exocerebro de Christopher</p>
           </div>
         </div>
 

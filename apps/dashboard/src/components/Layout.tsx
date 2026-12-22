@@ -4,9 +4,9 @@ import {
   Workflow,
   CheckSquare,
   Mail,
+  Wallet,
   Bot,
   LogOut,
-  Sparkles,
 } from 'lucide-react';
 import { clearAuthToken } from '../lib/api';
 
@@ -15,43 +15,42 @@ interface LayoutProps {
 }
 
 const navItems = [
-  { to: '/', label: 'Inicio & Agente', icon: LayoutDashboard, end: true },
-  { to: '/projects', label: 'Proyectos (n8n)', icon: Workflow },
-  { to: '/tasks', label: 'Mis Tareas', icon: CheckSquare },
+  { to: '/', label: 'Inicio', icon: LayoutDashboard, end: true },
+  { to: '/projects', label: 'Proyectos', icon: Workflow },
+  { to: '/tasks', label: 'Tareas', icon: CheckSquare },
   { to: '/inbox', label: 'Correos', icon: Mail },
-  { to: '/agents', label: 'Agentes & Control', icon: Bot },
+  { to: '/finances', label: 'Finanzas', icon: Wallet },
+  { to: '/agents', label: 'Agentes', icon: Bot },
 ];
 
 export function Layout({ onLogout }: LayoutProps) {
   return (
-    <div className="flex h-screen bg-slate-950 text-slate-100 overflow-hidden">
-      {/* Sidebar */}
-      <aside className="w-60 shrink-0 border-r border-slate-800/80 bg-slate-900/70 flex flex-col justify-between">
+    <div className="flex h-screen bg-[#09090b] text-zinc-100 overflow-hidden ambient-spotlight">
+      {/* Desktop Linear-style Sidebar */}
+      <aside className="hidden md:flex w-60 shrink-0 border-r border-white/[0.08] bg-[#0c0c0e]/90 backdrop-blur-xl flex-col justify-between">
         <div>
-          <div className="px-5 py-5 border-b border-slate-800/80 flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-indigo-500 to-cyan-400 flex items-center justify-center shadow-lg shadow-indigo-500/20">
-              <Sparkles className="w-4 h-4 text-slate-950" />
-            </div>
+          <div className="px-5 py-5 border-b border-white/[0.06] flex items-center gap-3">
+            <img src="/icon.svg" alt="Orquesta" className="w-8 h-8 rounded-lg ring-1 ring-white/15" />
             <div>
-              <div className="font-semibold text-sm tracking-tight text-white">Orchesta</div>
-              <div className="text-[11px] text-emerald-400 flex items-center gap-1.5">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                Cloud Free ($0/mes)
+              <div className="font-semibold text-[15px] tracking-tight text-white">Orquesta</div>
+              <div className="text-[11px] text-zinc-400 flex items-center gap-1.5">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                Christopher · Cloud \$0
               </div>
             </div>
           </div>
 
-          <nav className="p-3 space-y-1">
+          <nav className="p-3 space-y-0.5">
             {navItems.map(({ to, label, icon: Icon, end }) => (
               <NavLink
                 key={to}
                 to={to}
                 end={end}
                 className={({ isActive }) =>
-                  `flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${
+                  `flex items-center gap-3 px-3 py-2 rounded-lg text-[13px] font-medium transition-all ${
                     isActive
-                      ? 'bg-indigo-500/15 text-indigo-300 border border-indigo-500/30'
-                      : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/60'
+                      ? 'bg-white/[0.09] text-white shadow-sm ring-1 ring-white/[0.08]'
+                      : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.04]'
                   }`
                 }
               >
@@ -62,24 +61,62 @@ export function Layout({ onLogout }: LayoutProps) {
           </nav>
         </div>
 
-        <div className="p-3 border-t border-slate-800/80">
+        <div className="p-3 border-t border-white/[0.06]">
           <button
             onClick={() => {
               clearAuthToken();
               onLogout();
             }}
-            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs text-slate-400 hover:text-rose-300 hover:bg-slate-800/60 transition-colors"
+            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs text-zinc-500 hover:text-rose-300 hover:bg-white/[0.04] transition-colors"
           >
             <LogOut className="w-3.5 h-3.5" />
-            <span>Desconectar sesión</span>
+            <span>Cerrar sesión</span>
           </button>
         </div>
       </aside>
 
       {/* Main Content */}
-      <main className="flex-1 overflow-y-auto bg-slate-950">
-        <Outlet />
-      </main>
+      <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
+        {/* Mobile Top Bar */}
+        <header className="md:hidden px-4 py-3 border-b border-white/[0.08] bg-[#09090b]/85 backdrop-blur-xl flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-2.5">
+            <img src="/icon.svg" alt="Orquesta" className="w-7 h-7 rounded-lg ring-1 ring-white/15" />
+            <span className="font-semibold text-sm tracking-tight text-white">Orquesta</span>
+          </div>
+          <button
+            onClick={() => {
+              clearAuthToken();
+              onLogout();
+            }}
+            className="text-xs text-zinc-400 hover:text-white"
+          >
+            Salir
+          </button>
+        </header>
+
+        <main className="flex-1 overflow-y-auto pb-20 md:pb-0">
+          <Outlet />
+        </main>
+
+        {/* Mobile Native-like Bottom Tab Bar */}
+        <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 border-t border-white/[0.09] bg-[#09090b]/90 backdrop-blur-2xl px-1 py-1.5 flex items-center justify-around">
+          {navItems.slice(0, 5).map(({ to, label, icon: Icon, end }) => (
+            <NavLink
+              key={to}
+              to={to}
+              end={end}
+              className={({ isActive }) =>
+                `flex flex-col items-center gap-0.5 px-2.5 py-1 rounded-lg text-[10px] font-medium transition-colors ${
+                  isActive ? 'text-white' : 'text-zinc-500'
+                }`
+              }
+            >
+              <Icon className="w-4 h-4" />
+              <span>{label}</span>
+            </NavLink>
+          ))}
+        </nav>
+      </div>
     </div>
   );
 }

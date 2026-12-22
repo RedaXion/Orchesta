@@ -18,7 +18,13 @@ export interface LlmResult {
  * Prioritizes Cloudflare Workers AI (10,000 neurons/day free, private inside Cloudflare),
  * with optional fallback to Gemini Free Tier if GEMINI_API_KEY is configured.
  */
-const WORKERS_AI_MODELS = [
+const FAST_MODELS = [
+  '@cf/meta/llama-3.1-8b-instruct-fast',
+  '@cf/meta/llama-3.2-3b-instruct',
+  '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+];
+
+const SMART_MODELS = [
   '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
   '@cf/meta/llama-3.1-8b-instruct-fast',
   '@cf/meta/llama-3.2-3b-instruct',
@@ -27,13 +33,20 @@ const WORKERS_AI_MODELS = [
 export async function callTier0Llm(
   env: Env,
   messages: LlmMessage[],
-  options?: { maxTokens?: number; agentId?: string; projectId?: string; taskId?: string }
+  options?: {
+    maxTokens?: number;
+    agentId?: string;
+    projectId?: string;
+    taskId?: string;
+    speed?: 'fast' | 'smart';
+  }
 ): Promise<LlmResult> {
   const started = Date.now();
-  const maxTokens = options?.maxTokens ?? 700;
+  const maxTokens = options?.maxTokens ?? 500;
+  const models = options?.speed === 'smart' ? SMART_MODELS : FAST_MODELS;
   let lastError: Error | null = null;
 
-  for (const model of WORKERS_AI_MODELS) {
+  for (const model of models) {
     try {
       const response = (await env.AI.run(model as Parameters<Ai['run']>[0], {
         messages,
@@ -115,7 +128,7 @@ export async function callTier0Llm(
     projectId: options?.projectId,
     taskId: options?.taskId,
     provider: 'workers_ai',
-    model: WORKERS_AI_MODELS[0],
+    model: models[0],
     durationMs,
     status: 'ERROR',
     errorMessage: lastError?.message ?? 'Unknown AI error',

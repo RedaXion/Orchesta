@@ -13,6 +13,7 @@ import { chatRouter } from './routes/chat';
 import { personalTasksRouter } from './routes/personal-tasks';
 import { inboxRouter } from './routes/inbox';
 import { graphsRouter } from './routes/graphs';
+import { financesRouter } from './routes/finances';
 import { runMasterHeartbeat } from './engine/cron';
 import { isGlobalPaused } from './lib/audit';
 import { nowIso } from './lib/ids';
@@ -98,6 +99,7 @@ app.route('/api/system', systemRouter);
 app.route('/api/chat', chatRouter);
 app.route('/api/personal-tasks', personalTasksRouter);
 app.route('/api/inbox', inboxRouter);
+app.route('/api/finances', financesRouter);
 
 app.notFound((c) => c.json({ error: 'Not Found' }, 404));
 

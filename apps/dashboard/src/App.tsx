@@ -8,6 +8,7 @@ import { ProjectsPage } from './pages/ProjectsPage';
 import { ProjectFlowPage } from './pages/ProjectFlowPage';
 import { TasksPage } from './pages/TasksPage';
 import { InboxPage } from './pages/InboxPage';
+import { FinancesPage } from './pages/FinancesPage';
 import { AgentsPage } from './pages/AgentsPage';
 
 export function App() {
@@ -26,6 +27,7 @@ export function App() {
           <Route path="/projects/:id" element={<ProjectFlowPage />} />
           <Route path="/tasks" element={<TasksPage />} />
           <Route path="/inbox" element={<InboxPage />} />
+          <Route path="/finances" element={<FinancesPage />} />
           <Route path="/agents" element={<AgentsPage />} />
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
