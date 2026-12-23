@@ -785,8 +785,12 @@ export function OverviewPage() {
                     to="/inbox"
                     className="block px-3 py-2 rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.06]"
                   >
-                    <div className="text-xs font-medium text-zinc-100 truncate">{em.subject}</div>
-                    <div className="text-[11px] text-zinc-400 truncate">{em.ai_summary}</div>
+                    <div className="text-xs font-medium text-zinc-100 leading-snug">
+                      {em.ai_summary || em.subject}
+                    </div>
+                    <div className="text-[10px] text-zinc-500 truncate mt-0.5">
+                      {em.provider} · {em.sender.replace(/<[^>]+>/g, '').trim()}
+                    </div>
                   </Link>
                 ))}
               </div>

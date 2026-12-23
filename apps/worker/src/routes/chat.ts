@@ -227,8 +227,8 @@ chatRouter.post('/', async (c) => {
       `SELECT id, title, bucket FROM personal_tasks WHERE status = 'OPEN' ORDER BY CASE bucket WHEN 'TODAY_FOCUS' THEN 1 ELSE 2 END, priority DESC LIMIT 15`
     ).all<TaskCtx>(),
     c.env.DB.prepare(
-      `SELECT provider, sender, subject, urgency FROM emails WHERE is_read = 0 ORDER BY CASE urgency WHEN 'CRITICAL' THEN 1 WHEN 'ACTION_REQUIRED' THEN 2 ELSE 3 END, received_at DESC LIMIT 4`
-    ).all<{ provider: string; sender: string; subject: string; urgency: string }>(),
+      `SELECT provider, sender, subject, ai_summary, urgency FROM emails WHERE is_read = 0 ORDER BY CASE urgency WHEN 'CRITICAL' THEN 1 WHEN 'ACTION_REQUIRED' THEN 2 ELSE 3 END, received_at DESC LIMIT 6`
+    ).all<{ provider: string; sender: string; subject: string; ai_summary: string; urgency: string }>(),
     c.env.DB.prepare(
       `SELECT id, name FROM projects WHERE status = 'ACTIVE' ORDER BY priority DESC LIMIT 6`
     ).all<{ id: string; name: string }>(),
@@ -249,8 +249,8 @@ chatRouter.post('/', async (c) => {
       (f) =>
         `- id="${f.id}" | tipo="${f.entry_type}" | titulo="${f.title}" | contraparte="${f.counterparty}" | monto=${f.amount_clp} CLP | recurrencia="${f.recurrence}"`
     ),
-    `CORREOS NO LEIDOS:`,
-    ...urgentEmails.results.map((e) => `- [${e.provider}/${e.urgency}] ${e.sender}: ${e.subject}`),
+    `CORREOS NO LEIDOS (resumen corto):`,
+    ...urgentEmails.results.map((e) => `- [${e.provider}/${e.urgency}] ${e.ai_summary || e.subject}`),
     `PROYECTOS ACTIVOS:`,
     ...activeProjects.results.map((p) => `- id="${p.id}" | nombre="${p.name}"`),
     `MEMORIA GUARDADA:`,
@@ -265,8 +265,11 @@ chatRouter.post('/', async (c) => {
 
   const systemPrompt = [
     `Tu nombre es Harmon. Eres el Agente Principal de Orquesta, asistente personal de Christopher Rodriguez Valdenegro.`,
-    `Responde siempre en español claro, cálido y conciso.`,
-    ...(parsed.data.currentSection
+    `CAPACIDAD DE VOZ REAL: SÍ tienes voz propia profesional (Deepgram Aura-2). NUNCA digas que no puedes hablar ni que eres solo texto.`,
+    `Responde siempre en español claro, cálido y conciso. Al resumir correos, usa 1 sola frase corta y directa por correo (ej: "Danitza te transfirió $2.200 en BancoEstado").`,
+    ...(parsed.data.currentSection?.includes('Llamada')
+      ? [`MODO LLAMADA EN VIVO: Estás en una llamada telefónica real con Christopher. Responde en MÁXIMO 2 frases cortas, cálidas y naturales (sin listas, sin asteriscos, sin relleno) para que la conversación sea fluida.`]
+      : parsed.data.currentSection
       ? [`SECCIÓN ACTUAL DEL USUARIO EN LA APP: "${parsed.data.currentSection}". Prioriza las herramientas relevantes a esta sección si el pedido es contextual (ej: en /projects crea proyectos con su flujo n8n, en /finances modifica finanzas CLP, en /tasks crea/completa tareas, en /inbox busca/archiva correos, en /library genera PDF/PPT).`]
       : []),
     `REGLA DE ORO: NUNCA digas "ya lo agregué", "ya lo marqué" o "ya actualicé la deuda" SIN haber llamado antes a la herramienta correspondiente (create_task, complete_task, pay_debt, record_finance, update_finance, search_emails, manage_email, create_email_draft, generate_pdf_report, generate_presentation, create_project, save_memory).`,

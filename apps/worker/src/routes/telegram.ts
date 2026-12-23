@@ -258,14 +258,9 @@ async function processTelegramUpdate(
   if (text === '/llamar' || text === '/voz') {
     await sendTelegramVoice(
       env,
-      'Hola Christopher, soy Harmon. Estoy conectado a tu Orquesta en tiempo real. Puedes responderme con una nota de voz aquí mismo en Telegram para gestionar tus tareas, deudas, proyectos o correos, o tocar el botón de abajo para abrir una llamada continua en vivo conmigo.',
+      'Hola Christopher, soy Harmon. Ya estoy escuchándote con mi voz profesional. Mándame una nota de voz aquí mismo en Telegram y te respondo hablando de inmediato, o abre tu app de Orquesta en la pantalla de inicio para nuestra llamada continua.',
       chatId,
-      '🎙️ Voz Pro de Harmon activa · Toca abajo para llamada continua en vivo:',
-      {
-        inline_keyboard: [
-          [{ text: '📞 Abrir Llamada en Vivo con Harmon', url: `${DASHBOARD_URL}/?call=1` }],
-        ],
-      }
+      '🎙️ Responde con una nota de voz aquí en Telegram (o abre el ícono de Orquesta en tu celular y toca 📞 Llamar).'
     );
     return;
   }
@@ -298,13 +293,15 @@ async function processTelegramUpdate(
 
   if (text === '/correos') {
     const { results } = await env.DB.prepare(
-      `SELECT provider, sender, subject, ai_summary FROM emails ORDER BY received_at DESC LIMIT 5`
-    ).all<{ provider: string; sender: string; subject: string; ai_summary: string }>();
+      `SELECT provider, ai_summary, urgency FROM emails ORDER BY received_at DESC LIMIT 6`
+    ).all<{ provider: string; ai_summary: string; urgency: string }>();
     const msg =
       results.length === 0
         ? '📭 Sin correos sincronizados aún.'
-        : `📬 Últimos Correos:\n\n` +
-          results.map((e) => `• [${e.provider}] ${e.subject}\n  ${e.ai_summary}`).join('\n\n');
+        : `📬 Lo último en tus correos:\n\n` +
+          results
+            .map((e) => `${e.urgency === 'CRITICAL' ? '🔴' : e.urgency === 'ACTION_REQUIRED' ? '🟡' : '•'} ${e.ai_summary}`)
+            .join('\n');
     await sendTelegramMessage(env, msg, chatId, QUICK_KEYBOARD);
     return;
   }
@@ -336,8 +333,8 @@ async function processTelegramUpdate(
       `SELECT id, title, bucket FROM personal_tasks WHERE status = 'OPEN' ORDER BY CASE bucket WHEN 'TODAY_FOCUS' THEN 1 ELSE 2 END, priority DESC LIMIT 15`
     ).all<TaskCtx>(),
     env.DB.prepare(
-      `SELECT provider, sender, subject, urgency FROM emails WHERE is_read = 0 ORDER BY received_at DESC LIMIT 4`
-    ).all<{ provider: string; sender: string; subject: string; urgency: string }>(),
+      `SELECT provider, sender, subject, ai_summary, urgency FROM emails WHERE is_read = 0 ORDER BY received_at DESC LIMIT 6`
+    ).all<{ provider: string; sender: string; subject: string; ai_summary: string; urgency: string }>(),
     env.DB.prepare(`SELECT id, name FROM projects WHERE status = 'ACTIVE' ORDER BY priority DESC LIMIT 6`).all<{
       id: string;
       name: string;
@@ -359,17 +356,24 @@ async function processTelegramUpdate(
     ...finances.results.map(
       (f) => `- id="${f.id}" | tipo="${f.entry_type}" | titulo="${f.title}" | contraparte="${f.counterparty}" | monto=${f.amount_clp} CLP`
     ),
-    `CORREOS NO LEIDOS:`,
-    ...urgentEmails.results.map((e) => `- [${e.provider}] ${e.sender}: ${e.subject}`),
+    `CORREOS NO LEIDOS (resumen corto):`,
+    ...urgentEmails.results.map((e) => `- [${e.provider}] ${e.ai_summary || e.subject}`),
     `PROYECTOS ACTIVOS:`,
     ...activeProjects.results.map((p) => `- id="${p.id}" | nombre="${p.name}"`),
     `MEMORIA:`,
     ...memories.results.map((m) => `- ${m.title}: ${m.content.slice(0, 180)}`),
   ].join('\n');
 
+  const wantsVoice =
+    Boolean(voiceFileId) || /\b(audio|voz|háblame|hablame|llámame|llamame|dímelo|dimelo|habla conmigo)\b/i.test(text);
+
   const systemPrompt = [
     `Tu nombre es Harmon. Hablas con Christopher Rodriguez Valdenegro por Telegram.`,
-    `Responde en español claro, cálido y conciso. NO uses sintaxis Markdown compleja ni guiones bajos sueltos.`,
+    `CAPACIDAD DE VOZ REAL: SÍ tienes voz propia profesional (Deepgram Aura-2 en español). Cuando Christopher te envía un audio o te dice "háblame", tu respuesta se convierte automáticamente en una nota de voz real con tu voz. NUNCA digas que eres solo texto ni que no puedes hablar.`,
+    wantsVoice
+      ? `MODO CONVERSACIÓN HABLADA: Responde de forma cálida, natural, directa y breve (máximo 2 a 3 frases, como hablando por teléfono). Sin listas largas ni Markdown.`
+      : `Responde en español claro, cálido y conciso. NO uses sintaxis Markdown compleja ni guiones bajos sueltos.`,
+    `Cuando resumas correos, sé ultra-breve (1 frase corta por correo, ej: "Danitza te transfirió $2.200 en BancoEstado").`,
     `REGLA DE ORO: SIEMPRE usa tus herramientas reales (create_task, complete_task, pay_debt, record_finance, update_finance, search_emails, manage_email, create_email_draft, generate_pdf_report, generate_presentation, create_project, save_memory) antes de confirmar cualquier cambio.`,
     `Si Christopher pide un PDF o una presentación PPT, llama a generate_pdf_report o generate_presentation inmediatamente.`,
     ``,
@@ -411,12 +415,24 @@ async function processTelegramUpdate(
       .map((e) => `⚡ Abrir flujo n8n: ${DASHBOARD_URL}/projects/${e.resourceId}`)
       .join('\n');
     const extraLinks = projectLinks ? `\n\n${projectLinks}` : '';
-    await sendTelegramMessage(env, `${heardPrefix}${cleanReply}${badges}${extraLinks}`, chatId);
 
-    // Reply with Harmon's Pro Voice Note whenever Christopher sent a voice message or asked for audio!
-    const wantsVoice = Boolean(voiceFileId) || /\b(audio|voz|háblame|hablame|llámame|llamame|dímelo|dimelo)\b/i.test(text);
     if (wantsVoice) {
-      await sendTelegramVoice(env, cleanReply, chatId);
+      // Send Harmon's Pro Voice Note FIRST (natural conversation!) with crisp caption of actions if any
+      const captionParts = [
+        executed.length > 0 ? executed.map((e) => `✅ ${e.label}`).join('\n') : '',
+        projectLinks,
+      ].filter(Boolean);
+      const voiceRes = await sendTelegramVoice(
+        env,
+        cleanReply,
+        chatId,
+        captionParts.length > 0 ? captionParts.join('\n') : undefined
+      );
+      if (!voiceRes.ok) {
+        await sendTelegramMessage(env, `${heardPrefix}${cleanReply}${badges}${extraLinks}`, chatId);
+      }
+    } else {
+      await sendTelegramMessage(env, `${heardPrefix}${cleanReply}${badges}${extraLinks}`, chatId);
     }
 
     // If Harmon generated a PDF or Presentation, deliver the document RIGHT HERE in Telegram + deep link!
