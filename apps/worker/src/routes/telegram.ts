@@ -1,26 +1,422 @@
 import { Hono } from 'hono';
 import type { Env } from '../types/env';
 import { getModelOption, runHarmonWithTools } from '../lib/models';
-import { nowIso } from '../lib/ids';
-import type { FinanceCtx, TaskCtx } from '../engine/harmon-actions';
+import { newId, nowIso } from '../lib/ids';
+import {
+  detectFallbackActions,
+  executeSingleTool,
+  type FinanceCtx,
+  type TaskCtx,
+} from '../engine/harmon-actions';
 
 export const telegramRouter = new Hono<{ Bindings: Env }>();
 
-export async function sendTelegramMessage(env: Env, text: string, chatId?: string): Promise<boolean> {
+const DASHBOARD_URL = 'https://orchesta-dashboard.pages.dev';
+
+export async function getOwnerTelegramChatId(env: Env): Promise<string> {
+  if (env.OWNER_TELEGRAM_CHAT_ID) return env.OWNER_TELEGRAM_CHAT_ID;
+  const row = await env.DB.prepare(
+    `SELECT value_json FROM system_settings WHERE key = 'telegram.owner_chat_id'`
+  ).first<{ value_json: string }>();
+  if (!row) return '';
+  try {
+    return String(JSON.parse(row.value_json) ?? '');
+  } catch {
+    return '';
+  }
+}
+
+export async function sendTelegramChatAction(env: Env, chatId: string, action = 'typing'): Promise<void> {
+  if (!env.TELEGRAM_BOT_TOKEN || !chatId) return;
+  await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendChatAction`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ chat_id: chatId, action }),
+  }).catch(() => undefined);
+}
+
+/**
+ * Sends a Telegram message with automatic plain-text fallback if Markdown entity parsing fails
+ * (prevents silent message drops when IDs contain underscores like `ptk_...` or `art_...`).
+ */
+export async function sendTelegramMessage(
+  env: Env,
+  text: string,
+  chatId?: string,
+  replyMarkup?: Record<string, unknown>
+): Promise<boolean> {
   const token = env.TELEGRAM_BOT_TOKEN;
-  const targetChat = chatId ?? env.OWNER_TELEGRAM_CHAT_ID;
+  const targetChat = chatId ?? (await getOwnerTelegramChatId(env));
   if (!token || !targetChat) return false;
 
+  const trimmed = text.slice(0, 4000);
   const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       chat_id: targetChat,
-      text: text.slice(0, 4000),
+      text: trimmed,
       parse_mode: 'Markdown',
+      ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
     }),
   });
+
+  if (res.ok) return true;
+
+  // Fallback without parse_mode so Telegram NEVER silently drops a reply
+  const fallback = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      chat_id: targetChat,
+      text: trimmed,
+      ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+    }),
+  });
+  return fallback.ok;
+}
+
+/**
+ * Sends a real downloadable document directly into Christopher's Telegram chat.
+ */
+async function sendTelegramDocument(
+  env: Env,
+  chatId: string,
+  filename: string,
+  content: string,
+  mimeType: string,
+  caption: string
+): Promise<boolean> {
+  if (!env.TELEGRAM_BOT_TOKEN) return false;
+  const form = new FormData();
+  form.append('chat_id', chatId);
+  form.append('caption', caption.slice(0, 900));
+  form.append('document', new Blob([content], { type: mimeType }), filename);
+
+  const res = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendDocument`, {
+    method: 'POST',
+    body: form,
+  });
   return res.ok;
+}
+
+/**
+ * Downloads a Telegram voice note (.ogg) and transcribes it in Spanish via Cloudflare Workers AI Whisper ($0).
+ */
+async function transcribeTelegramVoice(env: Env, fileId: string): Promise<string> {
+  const token = env.TELEGRAM_BOT_TOKEN;
+  if (!token) throw new Error('TELEGRAM_BOT_TOKEN no configurado');
+
+  const metaRes = await fetch(`https://api.telegram.org/bot${token}/getFile?file_id=${encodeURIComponent(fileId)}`);
+  if (!metaRes.ok) throw new Error('No se pudo obtener metadata del audio de Telegram');
+  const meta = (await metaRes.json()) as { ok: boolean; result?: { file_path?: string } };
+  const filePath = meta.result?.file_path;
+  if (!filePath) throw new Error('Ruta de archivo de voz vacía');
+
+  const audioRes = await fetch(`https://api.telegram.org/file/bot${token}/${filePath}`);
+  if (!audioRes.ok) throw new Error('No se pudo descargar el audio desde Telegram');
+  const bytes = new Uint8Array(await audioRes.arrayBuffer());
+  if (bytes.byteLength === 0) throw new Error('Audio vacío');
+
+  const ai = env.AI as unknown as {
+    run: (model: string, input: Record<string, unknown>) => Promise<{ text?: string }>;
+  };
+
+  try {
+    let binary = '';
+    const chunkSize = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+    }
+    const res = await ai.run('@cf/openai/whisper-large-v3-turbo', {
+      audio: btoa(binary),
+      language: 'es',
+    });
+    if (res?.text?.trim()) return res.text.trim();
+  } catch {
+    // Fallback to standard whisper
+  }
+
+  const fallback = await ai.run('@cf/openai/whisper', { audio: [...bytes] });
+  return (fallback?.text ?? '').trim();
+}
+
+function buildPrintableHtml(
+  title: string,
+  subtitle: string,
+  artifactType: string,
+  parsed: { slides?: Array<{ title: string; bullets: string[]; note?: string }>; sections?: Array<{ heading: string; body: string }> }
+): string {
+  const bodyHtml =
+    artifactType === 'PRESENTATION' && Array.isArray(parsed.slides)
+      ? parsed.slides
+          .map(
+            (s, i) => `
+          <section class="card">
+            <div class="num">DIAPOSITIVA ${i + 1}</div>
+            <h2>${s.title}</h2>
+            <ul>${(s.bullets || []).map((b) => `<li>${b}</li>`).join('')}</ul>
+            ${s.note ? `<p class="note">Nota: ${s.note}</p>` : ''}
+          </section>`
+          )
+          .join('')
+      : (parsed.sections || [])
+          .map(
+            (sec) => `
+          <section class="card">
+            <h2>${sec.heading}</h2>
+            <p>${sec.body.replace(/\n/g, '<br/>')}</p>
+          </section>`
+          )
+          .join('');
+
+  return `<!doctype html><html lang="es"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>${title}</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif; color: #111827; max-width: 820px; margin: 32px auto; padding: 0 20px; line-height: 1.65; }
+  header { border-bottom: 2px solid #111827; padding-bottom: 14px; margin-bottom: 24px; }
+  .brand { font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase; color: #92711f; font-weight: 700; }
+  h1 { margin: 8px 0 4px; font-size: 26px; }
+  .sub { color: #52525b; font-size: 14px; }
+  .card { margin-bottom: 22px; page-break-inside: avoid; }
+  .num { font-size: 10px; font-weight: 700; color: #92711f; letter-spacing: 0.08em; }
+  h2 { font-size: 18px; margin: 4px 0 8px; }
+  ul { padding-left: 20px; }
+  li { margin-bottom: 6px; }
+  .note { font-size: 12px; color: #71717a; font-style: italic; }
+</style></head><body>
+<header><div class="brand">ORQUESTA · HARMON</div><h1>${title}</h1><div class="sub">${subtitle}</div></header>
+${bodyHtml}
+</body></html>`;
+}
+
+const QUICK_KEYBOARD = {
+  keyboard: [
+    [{ text: '/hoy' }, { text: '/deudas' }],
+    [{ text: '/correos' }, { text: '/proyectos' }],
+  ],
+  resize_keyboard: true,
+};
+
+async function processTelegramUpdate(
+  env: Env,
+  chatId: string,
+  rawText: string,
+  voiceFileId?: string
+): Promise<void> {
+  await sendTelegramChatAction(env, chatId, 'typing');
+
+  let text = rawText.trim();
+  let heardPrefix = '';
+
+  if (!text && voiceFileId) {
+    try {
+      const transcript = await transcribeTelegramVoice(env, voiceFileId);
+      if (!transcript) {
+        await sendTelegramMessage(env, 'No logré escuchar voz clara en ese audio. Intenta grabarlo de nuevo.', chatId);
+        return;
+      }
+      text = transcript;
+      heardPrefix = `🎤 _"${transcript}"_\n\n`;
+    } catch (err) {
+      await sendTelegramMessage(env, `No pude transcribir tu audio: ${(err as Error).message}`, chatId);
+      return;
+    }
+  }
+
+  if (!text) return;
+
+  // Fast built-in commands
+  if (text === '/start' || text === '/help' || text === '/menu') {
+    await sendTelegramMessage(
+      env,
+      `Hola Christopher, soy Harmon (Orquesta).\n\nPuedes escribirme o enviarme notas de voz 🎤 para:\n• Crear o completar tareas de Foco de Hoy\n• Abonar deudas o registrar gastos en CLP\n• Buscar, archivar o crear borradores de correos\n• Pedirme un PDF o una presentación PPT (te la envío directo aquí)\n\nTambién puedes usar los botones rápidos de abajo.`,
+      chatId,
+      QUICK_KEYBOARD
+    );
+    return;
+  }
+
+  if (text === '/hoy') {
+    const { results } = await env.DB.prepare(
+      `SELECT title, micro_step FROM personal_tasks WHERE status = 'OPEN' ORDER BY CASE bucket WHEN 'TODAY_FOCUS' THEN 1 ELSE 2 END, priority DESC LIMIT 6`
+    ).all<{ title: string; micro_step: string }>();
+    const msg =
+      results.length === 0
+        ? '✅ ¡Sin pendientes urgentes hoy, Christopher!'
+        : `🔥 Foco de Hoy:\n\n` +
+          results.map((t, i) => `${i + 1}. ${t.title}${t.micro_step ? `\n   ⚡ ${t.micro_step}` : ''}`).join('\n');
+    await sendTelegramMessage(env, msg, chatId, QUICK_KEYBOARD);
+    return;
+  }
+
+  if (text === '/deudas') {
+    const { results } = await env.DB.prepare(
+      `SELECT entry_type, title, counterparty, amount_clp, recurrence FROM personal_finances WHERE status = 'ACTIVE'`
+    ).all<{ entry_type: string; title: string; counterparty: string; amount_clp: number; recurrence: string }>();
+    const debts = results.filter((r) => r.entry_type === 'DEBT');
+    const total = debts.reduce((a, b) => a + b.amount_clp, 0);
+    const msg =
+      `💰 Deudas Activas: $${total.toLocaleString('es-CL')} CLP\n\n` +
+      debts.map((d) => `• ${d.counterparty || d.title}: $${d.amount_clp.toLocaleString('es-CL')} CLP`).join('\n');
+    await sendTelegramMessage(env, msg, chatId, QUICK_KEYBOARD);
+    return;
+  }
+
+  if (text === '/correos') {
+    const { results } = await env.DB.prepare(
+      `SELECT provider, sender, subject, ai_summary FROM emails ORDER BY received_at DESC LIMIT 5`
+    ).all<{ provider: string; sender: string; subject: string; ai_summary: string }>();
+    const msg =
+      results.length === 0
+        ? '📭 Sin correos sincronizados aún.'
+        : `📬 Últimos Correos:\n\n` +
+          results.map((e) => `• [${e.provider}] ${e.subject}\n  ${e.ai_summary}`).join('\n\n');
+    await sendTelegramMessage(env, msg, chatId, QUICK_KEYBOARD);
+    return;
+  }
+
+  if (text === '/proyectos') {
+    const { results } = await env.DB.prepare(
+      `SELECT id, name, objective FROM projects WHERE status = 'ACTIVE' ORDER BY priority DESC LIMIT 6`
+    ).all<{ id: string; name: string; objective: string }>();
+    const msg =
+      `🧩 Proyectos Activos:\n\n` +
+      results.map((p, i) => `${i + 1}. ${p.name}\n   ${DASHBOARD_URL}/projects/${p.id}`).join('\n\n');
+    await sendTelegramMessage(env, msg, chatId, QUICK_KEYBOARD);
+    return;
+  }
+
+  // Unified Harmon Brain (shared memory & history with Dashboard!)
+  const now = nowIso();
+  await env.DB.prepare(
+    `INSERT INTO chat_messages (id, role, content, archived, created_at) VALUES (?, 'user', ?, 0, ?)`
+  )
+    .bind(newId('msg'), `[Telegram] ${text}`, now)
+    .run();
+
+  const [recentHistory, focusTasks, urgentEmails, activeProjects, memories, finances] = await Promise.all([
+    env.DB.prepare(
+      `SELECT role, content FROM (SELECT role, content, created_at FROM chat_messages WHERE archived = 0 ORDER BY created_at DESC LIMIT 8) ORDER BY created_at ASC`
+    ).all<{ role: 'user' | 'assistant'; content: string }>(),
+    env.DB.prepare(
+      `SELECT id, title, bucket FROM personal_tasks WHERE status = 'OPEN' ORDER BY CASE bucket WHEN 'TODAY_FOCUS' THEN 1 ELSE 2 END, priority DESC LIMIT 15`
+    ).all<TaskCtx>(),
+    env.DB.prepare(
+      `SELECT provider, sender, subject, urgency FROM emails WHERE is_read = 0 ORDER BY received_at DESC LIMIT 4`
+    ).all<{ provider: string; sender: string; subject: string; urgency: string }>(),
+    env.DB.prepare(`SELECT id, name FROM projects WHERE status = 'ACTIVE' ORDER BY priority DESC LIMIT 6`).all<{
+      id: string;
+      name: string;
+    }>(),
+    env.DB.prepare(`SELECT title, content FROM knowledge_items ORDER BY updated_at DESC LIMIT 6`).all<{
+      title: string;
+      content: string;
+    }>(),
+    env.DB.prepare(
+      `SELECT id, entry_type, title, counterparty, amount_clp, recurrence FROM personal_finances WHERE status = 'ACTIVE' LIMIT 15`
+    ).all<FinanceCtx>(),
+  ]);
+
+  const contextBlock = [
+    `=== ESTADO REAL DE ORQUESTA (Cloudflare D1) ===`,
+    `TAREAS ABIERTAS:`,
+    ...focusTasks.results.map((t) => `- id="${t.id}" | bucket="${t.bucket}" | titulo="${t.title}"`),
+    `FINANZAS ACTIVAS (CLP):`,
+    ...finances.results.map(
+      (f) => `- id="${f.id}" | tipo="${f.entry_type}" | titulo="${f.title}" | contraparte="${f.counterparty}" | monto=${f.amount_clp} CLP`
+    ),
+    `CORREOS NO LEIDOS:`,
+    ...urgentEmails.results.map((e) => `- [${e.provider}] ${e.sender}: ${e.subject}`),
+    `PROYECTOS ACTIVOS:`,
+    ...activeProjects.results.map((p) => `- id="${p.id}" | nombre="${p.name}"`),
+    `MEMORIA:`,
+    ...memories.results.map((m) => `- ${m.title}: ${m.content.slice(0, 180)}`),
+  ].join('\n');
+
+  const systemPrompt = [
+    `Tu nombre es Harmon. Hablas con Christopher Rodriguez Valdenegro por Telegram.`,
+    `Responde en español claro, cálido y conciso. NO uses sintaxis Markdown compleja ni guiones bajos sueltos.`,
+    `REGLA DE ORO: SIEMPRE usa tus herramientas reales (create_task, complete_task, pay_debt, record_finance, update_finance, search_emails, manage_email, create_email_draft, generate_pdf_report, generate_presentation, create_project, save_memory) antes de confirmar cualquier cambio.`,
+    `Si Christopher pide un PDF o una presentación PPT, llama a generate_pdf_report o generate_presentation inmediatamente.`,
+    ``,
+    contextBlock,
+  ].join('\n');
+
+  const ctx = { tasks: [...focusTasks.results], finances: [...finances.results] };
+  const model = getModelOption(env);
+
+  try {
+    const { reply, executed } = await runHarmonWithTools(
+      env,
+      model,
+      systemPrompt,
+      recentHistory.results.map((m) => ({ role: m.role, content: m.content.slice(0, 1000) })),
+      ctx,
+      now
+    );
+
+    if (executed.length === 0) {
+      const fallbacks = detectFallbackActions(text, ctx.tasks, ctx.finances);
+      for (const fb of fallbacks) {
+        const { executed: ex } = await executeSingleTool(env, fb, ctx, now);
+        if (ex) executed.push(ex);
+      }
+    }
+
+    const cleanReply = (reply || 'Listo, Christopher. Cambios aplicados en Orquesta.').trim();
+
+    await env.DB.prepare(
+      `INSERT INTO chat_messages (id, role, content, actions_json, model, archived, created_at) VALUES (?, 'assistant', ?, ?, ?, 0, ?)`
+    )
+      .bind(newId('msg'), cleanReply, JSON.stringify(executed), `${model.provider}/${model.model}`, nowIso())
+      .run();
+
+    const badges = executed.length > 0 ? `\n\n${executed.map((e) => `✅ ${e.label}`).join('\n')}` : '';
+    await sendTelegramMessage(env, `${heardPrefix}${cleanReply}${badges}`, chatId);
+
+    // If Harmon generated a PDF or Presentation, deliver the document RIGHT HERE in Telegram + deep link!
+    for (const act of executed) {
+      if (act.type === 'ARTIFACT_PDF' || act.type === 'ARTIFACT_PRESENTATION') {
+        const art = await env.DB.prepare(
+          `SELECT id, title, artifact_type, summary, content FROM artifacts WHERE id = ?`
+        )
+          .bind(act.resourceId)
+          .first<{ id: string; title: string; artifact_type: string; summary: string; content: string | null }>();
+        if (art?.content) {
+          try {
+            const parsed = JSON.parse(art.content);
+            const htmlDoc = buildPrintableHtml(
+              parsed.title || art.title,
+              parsed.subtitle || art.summary,
+              art.artifact_type,
+              parsed
+            );
+            const safeName = (parsed.title || 'documento-orquesta')
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, '-')
+              .slice(0, 45);
+            await sendTelegramDocument(
+              env,
+              chatId,
+              `${safeName}.html`,
+              htmlDoc,
+              'text/html; charset=utf-8',
+              `📄 ${art.title}\nAbrir en Orquesta (descargar .PPTX / PDF):\n${DASHBOARD_URL}/?artifact=${art.id}`
+            );
+          } catch {
+            await sendTelegramMessage(
+              env,
+              `📄 Abre y descarga tu documento aquí:\n${DASHBOARD_URL}/?artifact=${art.id}`,
+              chatId
+            );
+          }
+        }
+      }
+    }
+  } catch (err) {
+    await sendTelegramMessage(env, `${heardPrefix}⚠️ Ocurrió un error al procesar tu solicitud: ${(err as Error).message}`, chatId);
+  }
 }
 
 telegramRouter.post('/webhook', async (c) => {
@@ -35,22 +431,21 @@ telegramRouter.post('/webhook', async (c) => {
       message?: {
         chat?: { id: number };
         text?: string;
-        from?: { first_name?: string };
+        caption?: string;
+        voice?: { file_id: string };
+        audio?: { file_id: string };
       };
     }>()
     .catch(() => null);
 
   const chatId = update?.message?.chat?.id ? String(update.message.chat.id) : '';
-  const text = (update?.message?.text ?? '').trim();
-  if (!chatId || !text) return c.json({ ok: true });
+  const text = (update?.message?.text ?? update?.message?.caption ?? '').trim();
+  const voiceFileId = update?.message?.voice?.file_id ?? update?.message?.audio?.file_id;
+  if (!chatId || (!text && !voiceFileId)) return c.json({ ok: true });
 
-  // Strict owner whitelist (auto-claims on owner's very first /start if not yet bound)
-  const storedOwner = await c.env.DB.prepare(
-    `SELECT value_json FROM system_settings WHERE key = 'telegram.owner_chat_id'`
-  ).first<{ value_json: string }>();
-  const ownerChatId = c.env.OWNER_TELEGRAM_CHAT_ID || (storedOwner ? JSON.parse(storedOwner.value_json) : '');
-
-  if (ownerChatId && chatId !== String(ownerChatId)) {
+  // Strict owner whitelist (auto-claims on owner's first message if not yet bound)
+  const ownerChatId = await getOwnerTelegramChatId(c.env);
+  if (ownerChatId && chatId !== ownerChatId) {
     return c.json({ ok: true });
   }
   if (!ownerChatId) {
@@ -62,80 +457,8 @@ telegramRouter.post('/webhook', async (c) => {
       .run();
   }
 
-  // Fast built-in commands
-  if (text === '/start' || text === '/help') {
-    await sendTelegramMessage(
-      c.env,
-      `👋 Hola Christopher, soy *Harmon* (Orquesta).\n\nComandos rápidos:\n• /hoy — Tus tareas de Foco de Hoy\n• /deudas — Tus finanzas en CLP\n• /correos — Últimos correos importantes\n• /proyectos — Proyectos activos\n\nO escríbeme normal: puedo completar tareas, abonar deudas, buscar correos y crear presentaciones o informes.`,
-      chatId
-    );
-    return c.json({ ok: true });
-  }
-
-  if (text === '/hoy') {
-    const { results } = await c.env.DB.prepare(
-      `SELECT title, micro_step FROM personal_tasks WHERE status = 'OPEN' ORDER BY CASE bucket WHEN 'TODAY_FOCUS' THEN 1 ELSE 2 END, priority DESC LIMIT 5`
-    ).all<{ title: string; micro_step: string }>();
-    const msg =
-      results.length === 0
-        ? '✅ ¡Sin pendientes urgentes hoy, Christopher!'
-        : `🔥 *Foco de Hoy:*\n` +
-          results.map((t, i) => `${i + 1}. ${t.title}${t.micro_step ? `\n   ⚡ _${t.micro_step}_` : ''}`).join('\n');
-    await sendTelegramMessage(c.env, msg, chatId);
-    return c.json({ ok: true });
-  }
-
-  if (text === '/deudas') {
-    const { results } = await c.env.DB.prepare(
-      `SELECT entry_type, title, counterparty, amount_clp FROM personal_finances WHERE status = 'ACTIVE'`
-    ).all<{ entry_type: string; title: string; counterparty: string; amount_clp: number }>();
-    const debts = results.filter((r) => r.entry_type === 'DEBT');
-    const total = debts.reduce((a, b) => a + b.amount_clp, 0);
-    const msg =
-      `💰 *Deudas Activas: $${total.toLocaleString('es-CL')} CLP*\n` +
-      debts.map((d) => `• ${d.counterparty || d.title}: $${d.amount_clp.toLocaleString('es-CL')} CLP`).join('\n');
-    await sendTelegramMessage(c.env, msg, chatId);
-    return c.json({ ok: true });
-  }
-
-  if (text === '/correos') {
-    const { results } = await c.env.DB.prepare(
-      `SELECT provider, sender, subject, ai_summary FROM emails ORDER BY received_at DESC LIMIT 5`
-    ).all<{ provider: string; sender: string; subject: string; ai_summary: string }>();
-    const msg =
-      results.length === 0
-        ? '📭 Sin correos sincronizados aún.'
-        : `📬 *Últimos Correos:*\n` +
-          results.map((e) => `• *[${e.provider}]* ${e.subject}\n  _${e.ai_summary}_`).join('\n\n');
-    await sendTelegramMessage(c.env, msg, chatId);
-    return c.json({ ok: true });
-  }
-
-  // Natural conversation with Harmon (full native tools!)
-  const [tasksRes, financesRes] = await Promise.all([
-    c.env.DB.prepare(`SELECT id, title, bucket FROM personal_tasks WHERE status = 'OPEN' LIMIT 15`).all<TaskCtx>(),
-    c.env.DB.prepare(
-      `SELECT id, entry_type, title, counterparty, amount_clp, recurrence FROM personal_finances WHERE status = 'ACTIVE' LIMIT 15`
-    ).all<FinanceCtx>(),
-  ]);
-
-  const model = getModelOption(c.env);
-  const systemPrompt = [
-    `Tu nombre es Harmon. Hablas con Christopher Rodriguez Valdenegro por Telegram. Sé breve, cálido y usa tus herramientas reales para tareas, finanzas, correos y documentos.`,
-    `TAREAS ABIERTAS: ${tasksRes.results.map((t) => `[${t.id}] ${t.title}`).join(' | ')}`,
-    `FINANZAS ACTIVAS: ${financesRes.results.map((f) => `[${f.id}] ${f.title} (${f.counterparty}) $${f.amount_clp}`).join(' | ')}`,
-  ].join('\n');
-
-  const { reply, executed } = await runHarmonWithTools(
-    c.env,
-    model,
-    systemPrompt,
-    [{ role: 'user', content: text }],
-    { tasks: [...tasksRes.results], finances: [...financesRes.results] },
-    nowIso()
-  );
-
-  const badgeText = executed.length > 0 ? `\n\n${executed.map((e) => `✓ ${e.label}`).join('\n')}` : '';
-  await sendTelegramMessage(c.env, `${reply}${badgeText}`, chatId);
+  // Return 200 OK to Telegram immediately while processing asynchronously via waitUntil
+  // (prevents Telegram webhook timeout retries on longer PDF/voice tasks!)
+  c.executionCtx.waitUntil(processTelegramUpdate(c.env, chatId, text, voiceFileId));
   return c.json({ ok: true });
 });

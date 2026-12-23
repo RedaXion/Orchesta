@@ -95,7 +95,10 @@ export function OverviewPage() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [archivedCount, setArchivedCount] = useState(0);
   const [showHistory, setShowHistory] = useState(false);
-  const [openArtifactId, setOpenArtifactId] = useState<string | null>(null);
+  const [openArtifactId, setOpenArtifactId] = useState<string | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('artifact');
+  });
   const [archivedMessages, setArchivedMessages] = useState<ChatMessage[]>([]);
   const [models, setModels] = useState<ModelOption[]>([]);
   const [selectedModelKey, setSelectedModelKey] = useState<string>(

@@ -3,6 +3,7 @@ import { isGlobalPaused, recordAudit } from '../lib/audit';
 import { findReadyPendingTasks } from '../lib/dag';
 import { computeNextRunUtc } from '../lib/cron-parser';
 import { newId, nowIso } from '../lib/ids';
+import { getOwnerTelegramChatId, sendTelegramMessage } from '../routes/telegram';
 
 interface DueSchedule {
   id: string;
@@ -162,6 +163,61 @@ export async function runMasterHeartbeat(env: Env): Promise<{
         .run();
     }
     stalledRecovered++;
+  }
+
+  // 4. Proactive Morning Briefing on Telegram at 08:00 Chile (11:00 UTC) once per day
+  const nowDate = new Date();
+  const todayUtc = now.slice(0, 10);
+  if (nowDate.getUTCHours() === 11 && nowDate.getUTCMinutes() < 15) {
+    const ownerChatId = await getOwnerTelegramChatId(env);
+    if (ownerChatId) {
+      const lastSent = await env.DB.prepare(
+        `SELECT value_json FROM system_settings WHERE key = 'telegram.last_briefing_date'`
+      ).first<{ value_json: string }>();
+      const lastDate = lastSent ? JSON.parse(lastSent.value_json) : '';
+      if (lastDate !== todayUtc) {
+        const [tasksRes, emailsRes, debtsRes] = await Promise.all([
+          env.DB.prepare(
+            `SELECT title, micro_step FROM personal_tasks WHERE status = 'OPEN' ORDER BY CASE bucket WHEN 'TODAY_FOCUS' THEN 1 ELSE 2 END, priority DESC LIMIT 3`
+          ).all<{ title: string; micro_step: string }>(),
+          env.DB.prepare(
+            `SELECT provider, subject FROM emails WHERE is_read = 0 ORDER BY received_at DESC LIMIT 3`
+          ).all<{ provider: string; subject: string }>(),
+          env.DB.prepare(
+            `SELECT COALESCE(SUM(amount_clp), 0) AS total FROM personal_finances WHERE entry_type = 'DEBT' AND status = 'ACTIVE'`
+          ).first<{ total: number }>(),
+        ]);
+
+        const daysToInternado = Math.max(
+          0,
+          Math.ceil((new Date('2027-01-04T08:00:00-03:00').getTime() - Date.now()) / (1000 * 60 * 60 * 24))
+        );
+
+        const briefing = [
+          `☀️ Buenos días Christopher (Internado Med. Interna en ${daysToInternado} días)`,
+          ``,
+          `🔥 Tu Foco de Hoy:`,
+          ...(tasksRes.results.length > 0
+            ? tasksRes.results.map((t, i) => `${i + 1}. ${t.title}${t.micro_step ? ` (⚡ ${t.micro_step})` : ''}`)
+            : ['• Sin pendientes urgentes.']),
+          ``,
+          `📬 Correos sin leer (${emailsRes.results.length}):`,
+          ...(emailsRes.results.length > 0
+            ? emailsRes.results.map((e) => `• [${e.provider}] ${e.subject}`)
+            : ['• Bandeja limpia.']),
+          ``,
+          `💰 Deudas activas: $${(debtsRes?.total ?? 0).toLocaleString('es-CL')} CLP`,
+        ].join('\n');
+
+        await sendTelegramMessage(env, briefing, ownerChatId);
+        await env.DB.prepare(
+          `INSERT INTO system_settings (key, value_json, updated_at) VALUES ('telegram.last_briefing_date', ?, ?)
+           ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
+        )
+          .bind(JSON.stringify(todayUtc), now)
+          .run();
+      }
+    }
   }
 
   return { skipped: false, schedulesTriggered, tasksDispatched, stalledRecovered };
