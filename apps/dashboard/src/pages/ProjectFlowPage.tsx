@@ -253,40 +253,40 @@ export function ProjectFlowPage() {
     : '';
 
   return (
-    <div className="h-screen flex flex-col bg-[#09090b]">
+    <div className="h-[calc(100dvh-7.5rem)] md:h-[100dvh] flex flex-col bg-[#09090b]">
       {/* Top Toolbar */}
-      <header className="px-4 py-3 border-b border-white/[0.08] bg-[#0c0c0e]/95 flex items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
+      <header className="px-3 md:px-4 py-2.5 md:py-3 border-b border-white/[0.08] bg-[#0c0c0e]/95 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5 min-w-0">
           <Link
             to="/projects"
-            className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
+            className="p-2 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-zinc-300 shrink-0"
           >
             <ArrowLeft className="w-4 h-4" />
           </Link>
-          <div>
-            <h1 className="text-sm font-semibold text-white">{projectName}</h1>
-            <p className="text-[11px] text-zinc-400">
+          <div className="min-w-0">
+            <h1 className="text-sm font-semibold text-white truncate">{projectName}</h1>
+            <p className="hidden sm:block text-[11px] text-zinc-400">
               Editor Visual estilo n8n · Arrastra nodos, conéctalos y ejecuta en Cloudflare
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           <button
             onClick={handleSave}
             disabled={saving}
-            className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-100 flex items-center gap-1.5"
+            className="px-3 py-1.5 md:px-3.5 md:py-2 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-xs font-medium text-zinc-100 flex items-center gap-1.5"
           >
             <Save className="w-3.5 h-3.5" />
-            {saving ? 'Guardando...' : 'Guardar'}
+            {saving ? '...' : 'Guardar'}
           </button>
           <button
             onClick={handleRun}
             disabled={running}
-            className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-semibold text-white flex items-center gap-1.5"
+            className="px-3.5 py-1.5 md:px-4 md:py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-semibold text-white flex items-center gap-1.5"
           >
             {running ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
-            {running ? 'Ejecutando flujo...' : 'Ejecutar Flujo'}
+            {running ? 'Corriendo...' : 'Ejecutar'}
           </button>
         </div>
       </header>
@@ -303,11 +303,11 @@ export function ProjectFlowPage() {
         </div>
       )}
 
-      {/* Main Editor Area */}
-      <div className="flex-1 flex overflow-hidden">
-        {/* Left Node Palette */}
-        <aside className="w-48 border-r border-white/[0.08] bg-[#0c0c0e]/80 p-3 space-y-2 overflow-y-auto">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400 px-1 mb-2">
+      {/* Main Editor Area: Mobile horizontal node bar + desktop sidebar */}
+      <div className="flex-1 flex flex-col md:flex-row overflow-hidden relative">
+        {/* Node Palette */}
+        <aside className="flex md:flex-col gap-1.5 md:gap-2 overflow-x-auto md:overflow-y-auto md:w-48 border-b md:border-b-0 md:border-r border-white/[0.08] bg-[#0c0c0e]/80 p-2 md:p-3 shrink-0">
+          <div className="hidden md:block text-[11px] font-semibold uppercase tracking-wider text-zinc-400 px-1 mb-1">
             Agregar Nodo
           </div>
           {(
@@ -323,7 +323,7 @@ export function ProjectFlowPage() {
             <button
               key={kind}
               onClick={() => addNewNode(kind)}
-              className="w-full flex items-center justify-between px-3 py-2 rounded-lg bg-[#09090b] hover:bg-slate-800 border border-white/[0.08] text-xs text-slate-200 transition-colors"
+              className="shrink-0 md:w-full flex items-center justify-between gap-1.5 px-2.5 py-1.5 md:px-3 md:py-2 rounded-lg bg-[#09090b] hover:bg-white/[0.08] border border-white/[0.08] text-xs text-zinc-200 transition-colors"
             >
               <span>{label}</span>
               <Plus className="w-3.5 h-3.5 text-zinc-400" />
@@ -332,7 +332,7 @@ export function ProjectFlowPage() {
         </aside>
 
         {/* React Flow Canvas */}
-        <div className="flex-1 relative">
+        <div className="flex-1 relative min-h-[280px]">
           <ReactFlow
             nodes={nodes}
             edges={edges}
@@ -347,6 +347,7 @@ export function ProjectFlowPage() {
             <Background color="#1e293b" gap={20} />
             <Controls />
             <MiniMap
+              className="hidden md:block"
               nodeColor="#6366f1"
               maskColor="rgba(2, 6, 23, 0.7)"
               style={{ backgroundColor: '#0f172a' }}
@@ -354,20 +355,28 @@ export function ProjectFlowPage() {
           </ReactFlow>
         </div>
 
-        {/* Right Node Inspector */}
+        {/* Right Node Inspector (Bottom Sheet on Mobile, Right Panel on Desktop) */}
         {selectedNode && (
-          <aside className="w-80 border-l border-white/[0.08] bg-[#0c0c0e]/95 p-4 overflow-y-auto space-y-4">
+          <aside className="fixed inset-x-0 bottom-0 z-50 max-h-[68dvh] rounded-t-2xl border-t md:static md:w-80 md:max-h-none md:rounded-none md:border-t-0 md:border-l border-white/15 bg-[#0c0c0e]/98 backdrop-blur-xl p-4 overflow-y-auto space-y-4 shadow-2xl">
             <div className="flex items-center justify-between">
               <h2 className="text-xs font-semibold uppercase tracking-wider text-indigo-300">
                 Inspector de Nodo
               </h2>
-              <button
-                onClick={deleteSelectedNode}
-                className="p-1.5 rounded-lg text-zinc-400 hover:text-rose-400 hover:bg-slate-800"
-                title="Eliminar nodo"
-              >
-                <Trash2 className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-1">
+                <button
+                  onClick={deleteSelectedNode}
+                  className="p-1.5 rounded-lg text-zinc-400 hover:text-rose-400 hover:bg-white/10"
+                  title="Eliminar nodo"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+                <button
+                  onClick={() => setSelectedNodeId(null)}
+                  className="md:hidden px-2 py-1 rounded-lg bg-white/10 text-xs text-zinc-200"
+                >
+                  Cerrar
+                </button>
+              </div>
             </div>
 
             <div>

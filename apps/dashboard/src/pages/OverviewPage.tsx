@@ -379,28 +379,58 @@ export function OverviewPage() {
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         {/* Left: Harmon Chat (7 cols) */}
-        <section className="lg:col-span-7 flex flex-col glass-card rounded-2xl overflow-hidden min-h-[540px] max-h-[calc(100vh-11rem)]">
+        <section className="lg:col-span-7 flex flex-col glass-card rounded-2xl overflow-hidden h-[66dvh] min-h-[420px] lg:h-[calc(100dvh-10.5rem)]">
           {/* Chat Header: Harmon + Model Picker + Archive + History + Mute */}
-          <div className="px-4 py-3 border-b border-white/[0.06] flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5">
-              <img src="/logo.jpg" alt="Harmon" className="w-8 h-8 rounded-lg object-cover ring-1 ring-white/15" />
-              <div>
-                <div className="text-sm font-semibold text-white">Harmon</div>
-                <div className="text-[11px] text-zinc-400 flex items-center gap-1.5">
-                  <Brain className="w-3 h-3 text-cyan-400" />
-                  {memoryCount} memorias activas
+          <div className="px-3.5 py-3 border-b border-white/[0.06] space-y-2.5 sm:space-y-0 sm:flex sm:items-center sm:justify-between gap-2">
+            <div className="flex items-center justify-between sm:justify-start gap-2.5">
+              <div className="flex items-center gap-2.5">
+                <img src="/logo.jpg" alt="Harmon" className="w-8 h-8 rounded-lg object-cover ring-1 ring-white/15" />
+                <div>
+                  <div className="text-sm font-semibold text-white">Harmon</div>
+                  <div className="text-[11px] text-zinc-400 flex items-center gap-1.5">
+                    <Brain className="w-3 h-3 text-cyan-400" />
+                    {memoryCount} memorias
+                  </div>
                 </div>
+              </div>
+
+              <div className="flex sm:hidden items-center gap-1.5">
+                <button
+                  onClick={openHistory}
+                  title="Historial"
+                  className="p-2 rounded-lg bg-white/[0.04] border border-white/[0.08] text-zinc-300"
+                >
+                  <History className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  onClick={handleArchiveChat}
+                  disabled={messages.length === 0}
+                  title="Nuevo chat"
+                  className="p-2 rounded-lg bg-white/[0.04] border border-white/[0.08] text-zinc-300 disabled:opacity-30"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  onClick={toggleVoiceReply}
+                  className={`p-2 rounded-lg border ${
+                    voiceReply
+                      ? 'bg-indigo-500/20 border-indigo-400/40 text-indigo-200'
+                      : 'bg-white/[0.04] border-white/[0.08] text-zinc-400'
+                  }`}
+                >
+                  {voiceReply ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+                </button>
               </div>
             </div>
 
-            <div className="flex items-center gap-1.5 flex-wrap">
+            <div className="flex items-center gap-1.5">
               {/* Antigravity-style Model Selector */}
-              <div className="flex items-center gap-1 bg-white/[0.04] border border-white/[0.08] rounded-lg px-2 py-1">
+              <div className="flex-1 sm:flex-initial flex items-center gap-1.5 bg-white/[0.04] border border-white/[0.08] rounded-lg px-2.5 py-1.5 sm:py-1">
                 <Cpu className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
                 <select
                   value={selectedModelKey}
                   onChange={(e) => handleModelChange(e.target.value)}
-                  className="bg-transparent text-[11px] text-zinc-200 focus:outline-none cursor-pointer max-w-[140px]"
+                  className="w-full sm:w-auto bg-transparent text-xs sm:text-[11px] text-zinc-200 focus:outline-none cursor-pointer sm:max-w-[155px]"
                   title="Elegir modelo de IA"
                 >
                   {models.map((m) => (
@@ -414,26 +444,26 @@ export function OverviewPage() {
               <button
                 onClick={openHistory}
                 title="Ver conversaciones archivadas"
-                className="px-2 py-1.5 rounded-lg bg-white/[0.04] border border-white/[0.08] text-zinc-400 hover:text-white text-[11px] flex items-center gap-1"
+                className="hidden sm:flex px-2 py-1.5 rounded-lg bg-white/[0.04] border border-white/[0.08] text-zinc-400 hover:text-white text-[11px] items-center gap-1"
               >
                 <History className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">{archivedCount}</span>
+                <span>{archivedCount}</span>
               </button>
 
               <button
                 onClick={handleArchiveChat}
                 disabled={messages.length === 0}
                 title="Limpiar pantalla (guarda el chat en el historial)"
-                className="px-2 py-1.5 rounded-lg bg-white/[0.04] border border-white/[0.08] text-zinc-400 hover:text-white disabled:opacity-30 text-[11px] flex items-center gap-1"
+                className="hidden sm:flex px-2 py-1.5 rounded-lg bg-white/[0.04] border border-white/[0.08] text-zinc-400 hover:text-white disabled:opacity-30 text-[11px] items-center gap-1"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Nuevo</span>
+                <span>Nuevo</span>
               </button>
 
               <button
                 onClick={toggleVoiceReply}
                 title={voiceReply ? 'Silenciar voz al instante' : 'Activar voz'}
-                className={`p-1.5 rounded-lg border transition-colors ${
+                className={`hidden sm:flex p-1.5 rounded-lg border transition-colors ${
                   voiceReply
                     ? 'bg-indigo-500/20 border-indigo-400/40 text-indigo-200'
                     : 'bg-white/[0.04] border-white/[0.08] text-zinc-400 hover:text-white'
@@ -608,12 +638,12 @@ export function OverviewPage() {
               onChange={(e) => setInput(e.target.value)}
               placeholder={
                 recording
-                  ? 'Grabando... presiona el cuadrado para transcribir'
+                  ? 'Grabando... toca detener'
                   : transcribing
-                  ? 'Transcribiendo con Whisper...'
+                  ? 'Transcribiendo...'
                   : 'Habla con Harmon...'
               }
-              className="flex-1 bg-transparent px-2 py-2 text-sm text-white placeholder:text-zinc-500 focus:outline-none"
+              className="flex-1 min-w-0 bg-transparent px-1.5 py-2 text-[16px] md:text-sm text-white placeholder:text-zinc-500 focus:outline-none"
             />
             <button
               type="submit"
