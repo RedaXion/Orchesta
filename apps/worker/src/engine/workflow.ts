@@ -3,6 +3,7 @@ import type { Env } from '../types/env';
 import { isGlobalPaused, recordAudit } from '../lib/audit';
 import { findReadyPendingTasks } from '../lib/dag';
 import { newId, nowIso } from '../lib/ids';
+import { sendTelegramMessage } from '../routes/telegram';
 
 export interface AgentWorkflowParams {
   taskId: string;
@@ -67,56 +68,33 @@ export class AgentTaskWorkflow extends WorkflowEntrypoint<Env, AgentWorkflowPara
 
     const task = context.task;
 
-    // Durable execution step (Phase 1 checkpoint + R2 artifact verification; Phase 2 plugs LLM agent loop)
+    // Real execution step: adds scheduled reminder to Christopher's Foco de Hoy + sends Telegram alert
     const executionResult = await step.do('execute-agent-step', async () => {
       const started = Date.now();
       const now = nowIso();
       const nextStepNum = task.current_step + 1;
-      const summary = `[Phase 1 Engine] Durable checkpoint executed by agent "${task.assigned_agent_id}" for "${task.title}" at ${now}.`;
 
+      const ptkId = newId('ptk');
+      await this.env.DB.prepare(
+        `INSERT INTO personal_tasks (id, title, notes, bucket, priority, source, source_ref_id, status, created_at, updated_at)
+         VALUES (?, ?, ?, 'TODAY_FOCUS', 9, 'AGENT', ?, 'OPEN', ?, ?)`
+      )
+        .bind(ptkId, task.title.slice(0, 180), task.description.slice(0, 1000), task.id, now, now)
+        .run();
+
+      const notified = await sendTelegramMessage(
+        this.env,
+        `🔔 *Recordatorio Automático (Orquesta)*\n\n• ${task.title}\n${task.description}\n\nYa la agregué a tu *Foco de Hoy*.`
+      );
+
+      const summary = `Tarea agregada a Foco de Hoy (${ptkId}) y notificación Telegram enviada: ${notified ? 'sí' : 'no'}.`;
       const r2Key = `projects/${task.project_id}/tasks/${task.id}/step-${nextStepNum}.md`;
-      const artifactBody = [
-        `# Execution Checkpoint — ${task.title}`,
-        ``,
-        `- **Task ID:** ${task.id}`,
-        `- **Project ID:** ${task.project_id}`,
-        `- **Agent:** ${task.assigned_agent_id}`,
-        `- **Executed At (UTC):** ${now}`,
-        `- **Verifiable Goal:** ${task.verifiable_goal}`,
-        ``,
-        `## Output`,
-        summary,
-      ].join('\n');
-
-      if (this.env.ARTIFACTS) {
-        await this.env.ARTIFACTS.put(r2Key, artifactBody, {
-          httpMetadata: { contentType: 'text/markdown; charset=utf-8' },
-        });
-      }
 
       await this.env.DB.prepare(
         `INSERT INTO task_steps (id, task_id, step_number, step_type, summary, payload_r2_key, status, duration_ms, created_at)
          VALUES (?, ?, ?, 'CHECKPOINT', ?, ?, 'OK', ?, ?)`
       )
         .bind(newId('stp'), task.id, nextStepNum, summary, r2Key, Date.now() - started, now)
-        .run();
-
-      await this.env.DB.prepare(
-        `INSERT INTO artifacts (id, project_id, task_id, created_by_agent_id, title, artifact_type, mime_type, r2_key, size_bytes, summary, content, created_at)
-         VALUES (?, ?, ?, ?, ?, 'REPORT', 'text/markdown', ?, ?, ?, ?, ?)`
-      )
-        .bind(
-          newId('art'),
-          task.project_id,
-          task.id,
-          task.assigned_agent_id,
-          `Output: ${task.title}`,
-          r2Key,
-          new TextEncoder().encode(artifactBody).byteLength,
-          summary,
-          this.env.ARTIFACTS ? null : artifactBody,
-          now
-        )
         .run();
 
       return { nextStepNum, summary, r2Key };

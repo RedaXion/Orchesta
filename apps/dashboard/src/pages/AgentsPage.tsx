@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Bot, ShieldAlert, OctagonAlert, Check, X } from 'lucide-react';
+import { Bot, ShieldAlert, OctagonAlert, Check, X, Send } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 
 interface Agent {
@@ -32,6 +32,17 @@ export function AgentsPage() {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [overview, setOverview] = useState<Overview | null>(null);
+  const [briefingMsg, setBriefingMsg] = useState('');
+
+  async function sendTestBriefing() {
+    setBriefingMsg('Enviando...');
+    try {
+      await apiFetch('/api/system/test-briefing', { method: 'POST' });
+      setBriefingMsg('✓ Briefing enviado a tu Telegram (@Harmon_O_bot)');
+    } catch (err) {
+      setBriefingMsg(`Error: ${(err as Error).message}`);
+    }
+  }
 
   async function load() {
     const [aRes, apRes, ovRes] = await Promise.all([
@@ -82,43 +93,58 @@ export function AgentsPage() {
             <Bot className="w-5 h-5 text-indigo-400" />
             Agentes, Aprobaciones y Control
           </h1>
-          <p className="text-xs text-slate-400 mt-1">
+          <p className="text-xs text-zinc-400 mt-1">
             Gasto hoy: ${overview?.today_usage.total_usd.toFixed(4) ?? '0.0000'} USD ·{' '}
             {overview?.today_usage.total_tokens ?? 0} tokens · Modo {overview?.budget_mode}
           </p>
         </div>
 
-        <button
-          onClick={toggleKillSwitch}
-          className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 border ${
-            overview?.global_pause
-              ? 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-400'
-              : 'bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border-rose-500/40'
-          }`}
-        >
-          <OctagonAlert className="w-4 h-4" />
-          {overview?.global_pause ? 'Reanudar Compañía' : 'Kill Switch (Pausa Global)'}
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={sendTestBriefing}
+            className="px-3.5 py-2 rounded-xl bg-white text-zinc-950 hover:bg-zinc-200 text-xs font-semibold flex items-center gap-1.5"
+          >
+            <Send className="w-3.5 h-3.5" />
+            Probar Briefing Telegram
+          </button>
+          <button
+            onClick={toggleKillSwitch}
+            className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 border ${
+              overview?.global_pause
+                ? 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-400'
+                : 'bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border-rose-500/40'
+            }`}
+          >
+            <OctagonAlert className="w-4 h-4" />
+            {overview?.global_pause ? 'Reanudar Compañía' : 'Kill Switch (Pausa Global)'}
+          </button>
+        </div>
       </div>
 
+      {briefingMsg && (
+        <div className="px-4 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-300">
+          {briefingMsg}
+        </div>
+      )}
+
       {/* Pending Approvals */}
-      <section className="bg-slate-900/80 border border-slate-800 rounded-2xl p-5 space-y-3">
+      <section className="glass-card border border-white/[0.08] rounded-2xl p-5 space-y-3">
         <h2 className="text-sm font-semibold text-white flex items-center gap-2">
           <ShieldAlert className="w-4 h-4 text-rose-400" />
           Aprobaciones Humanas Pendientes ({approvals.length})
         </h2>
         {approvals.length === 0 ? (
-          <p className="text-xs text-slate-400">No hay acciones sensibles esperando tu aprobación.</p>
+          <p className="text-xs text-zinc-400">No hay acciones sensibles esperando tu aprobación.</p>
         ) : (
           <div className="space-y-2.5">
             {approvals.map((ap) => (
               <div
                 key={ap.id}
-                className="p-4 rounded-xl bg-slate-950 border border-rose-500/30 flex items-center justify-between gap-4"
+                className="p-4 rounded-xl bg-[#09090b] border border-rose-500/30 flex items-center justify-between gap-4"
               >
                 <div>
                   <div className="text-sm font-semibold text-white">{ap.title}</div>
-                  <p className="text-xs text-slate-400 mt-0.5">{ap.description}</p>
+                  <p className="text-xs text-zinc-400 mt-0.5">{ap.description}</p>
                   <div className="text-[11px] text-rose-300 mt-1">
                     Riesgo: {ap.risk_level} · Solicitado por: {ap.requesting_agent_id}
                   </div>
@@ -148,7 +174,7 @@ export function AgentsPage() {
         {agents.map((a) => (
           <div
             key={a.id}
-            className="bg-slate-900/80 border border-slate-800 rounded-2xl p-5 flex flex-col justify-between"
+            className="glass-card border border-white/[0.08] rounded-2xl p-5 flex flex-col justify-between"
           >
             <div>
               <div className="flex items-center justify-between mb-2">
@@ -166,10 +192,10 @@ export function AgentsPage() {
                 </span>
               </div>
               <h3 className="text-sm font-semibold text-white">{a.name}</h3>
-              <p className="text-xs text-slate-400 mt-1">{a.description}</p>
+              <p className="text-xs text-zinc-400 mt-1">{a.description}</p>
             </div>
-            <div className="mt-4 pt-3 border-t border-slate-800 flex items-center justify-between text-xs">
-              <span className="text-slate-400">
+            <div className="mt-4 pt-3 border-t border-white/[0.08] flex items-center justify-between text-xs">
+              <span className="text-zinc-400">
                 Activas: <strong className="text-white">{a.active_tasks}</strong> · Completadas:{' '}
                 <strong className="text-white">{a.completed_tasks}</strong>
               </span>

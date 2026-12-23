@@ -4,6 +4,7 @@ import { findReadyPendingTasks } from '../lib/dag';
 import { computeNextRunUtc } from '../lib/cron-parser';
 import { newId, nowIso } from '../lib/ids';
 import { getOwnerTelegramChatId, sendTelegramMessage } from '../routes/telegram';
+import { executeProjectGraph, type GraphEdge, type GraphNode } from './graph-runner';
 
 interface DueSchedule {
   id: string;
@@ -58,32 +59,54 @@ export async function runMasterHeartbeat(env: Env): Promise<{
   for (const sch of dueSchedules) {
     try {
       const tpl = JSON.parse(sch.task_template_json) as {
-        title: string;
-        description: string;
-        verifiable_goal: string;
+        type?: string;
+        project_id?: string;
+        title?: string;
+        description?: string;
+        verifiable_goal?: string;
         priority?: number;
         complexity?: string;
       };
       const nextRunAt = computeNextRunUtc(sch.cron_expression, new Date());
-      const taskId = newId('tsk');
 
-      await env.DB.prepare(
-        `INSERT INTO tasks (id, project_id, assigned_agent_id, title, description, verifiable_goal, priority, status, complexity, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?)`
-      )
-        .bind(
-          taskId,
-          sch.project_id,
-          sch.target_agent_id,
-          tpl.title,
-          tpl.description,
-          tpl.verifiable_goal,
-          tpl.priority ?? 5,
-          tpl.complexity ?? 'LOW',
-          now,
-          now
+      if (tpl.type === 'RUN_PROJECT_GRAPH' && sch.project_id) {
+        const [project, graph] = await Promise.all([
+          env.DB.prepare(`SELECT id, name, objective FROM projects WHERE id = ?`)
+            .bind(sch.project_id)
+            .first<{ id: string; name: string; objective: string }>(),
+          env.DB.prepare(`SELECT nodes_json, edges_json FROM project_graphs WHERE project_id = ?`)
+            .bind(sch.project_id)
+            .first<{ nodes_json: string; edges_json: string }>(),
+        ]);
+        if (project && graph) {
+          await executeProjectGraph(
+            env,
+            project,
+            JSON.parse(graph.nodes_json) as GraphNode[],
+            JSON.parse(graph.edges_json) as GraphEdge[],
+            'CRON'
+          );
+        }
+      } else {
+        const taskId = newId('tsk');
+        await env.DB.prepare(
+          `INSERT INTO tasks (id, project_id, assigned_agent_id, title, description, verifiable_goal, priority, status, complexity, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?)`
         )
-        .run();
+          .bind(
+            taskId,
+            sch.project_id,
+            sch.target_agent_id,
+            tpl.title ?? sch.name,
+            tpl.description ?? sch.name,
+            tpl.verifiable_goal ?? 'Completar tarea programada',
+            tpl.priority ?? 5,
+            tpl.complexity ?? 'LOW',
+            now,
+            now
+          )
+          .run();
+      }
 
       await env.DB.prepare(
         `UPDATE schedules SET last_run_at = ?, next_run_at = ? WHERE id = ?`

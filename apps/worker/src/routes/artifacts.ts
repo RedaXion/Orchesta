@@ -46,3 +46,10 @@ artifactsRouter.get('/:id', async (c) => {
     },
   });
 });
+
+artifactsRouter.delete('/:id', async (c) => {
+  const id = c.req.param('id');
+  const res = await c.env.DB.prepare(`DELETE FROM artifacts WHERE id = ?`).bind(id).run();
+  if (res.meta.changes === 0) return c.json({ error: 'Artifact not found' }, 404);
+  return c.json({ id, deleted: true });
+});

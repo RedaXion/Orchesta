@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import type { Env } from '../types/env';
 import { nowIso } from '../lib/ids';
+import { computeNextRunUtc } from '../lib/cron-parser';
 import {
   buildDefaultStarterGraph,
   executeProjectGraph,
@@ -106,7 +107,36 @@ graphsRouter.put('/:id/graph', async (c) => {
     )
     .run();
 
-  return c.json({ project_id: projectId, saved: true, updated_at: now });
+  // Sync optional Cron Trigger from trigger node into `schedules` table so Master Cron runs the graph 24/7!
+  const triggerNode = body.nodes.find((n) => n.data?.nodeType === 'trigger');
+  const cronExpr = (triggerNode?.data?.cronExpression ?? '').trim();
+  const scheduleId = `sch_graph_${projectId}`;
+  if (cronExpr) {
+    try {
+      const nextRunAt = computeNextRunUtc(cronExpr, new Date());
+      await c.env.DB.prepare(
+        `INSERT INTO schedules (id, name, cron_expression, project_id, target_agent_id, task_template_json, enabled, next_run_at, created_at)
+         VALUES (?, ?, ?, ?, 'ceo', ?, 1, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET cron_expression = excluded.cron_expression, enabled = 1, next_run_at = excluded.next_run_at`
+      )
+        .bind(
+          scheduleId,
+          `Flujo Automático: ${projectId}`,
+          cronExpr,
+          projectId,
+          JSON.stringify({ type: 'RUN_PROJECT_GRAPH', project_id: projectId }),
+          nextRunAt,
+          now
+        )
+        .run();
+    } catch {
+      return c.json({ error: `Expresión cron inválida en el nodo Trigger: "${cronExpr}" (usa 5 campos, ej: "0 12 * * 0")` }, 400);
+    }
+  } else {
+    await c.env.DB.prepare(`UPDATE schedules SET enabled = 0 WHERE id = ?`).bind(scheduleId).run();
+  }
+
+  return c.json({ project_id: projectId, saved: true, cron_enabled: Boolean(cronExpr), updated_at: now });
 });
 
 graphsRouter.post('/:id/graph/run', async (c) => {

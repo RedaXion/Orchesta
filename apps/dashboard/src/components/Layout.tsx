@@ -5,6 +5,7 @@ import {
   CheckSquare,
   Mail,
   Wallet,
+  BookOpen,
   Bot,
   LogOut,
 } from 'lucide-react';
@@ -20,6 +21,7 @@ const navItems = [
   { to: '/tasks', label: 'Tareas', icon: CheckSquare },
   { to: '/inbox', label: 'Correos', icon: Mail },
   { to: '/finances', label: 'Finanzas', icon: Wallet },
+  { to: '/library', label: 'Documentos', icon: BookOpen },
   { to: '/agents', label: 'Agentes', icon: Bot },
 ];
 

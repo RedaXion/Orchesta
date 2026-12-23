@@ -24,11 +24,21 @@ export { AgentTaskWorkflow } from './engine/workflow';
 
 const app = new Hono<{ Bindings: Env }>();
 
-// Enable CORS for Cloudflare Pages Dashboard & local Vite dev server
+// Strict CORS for Orquesta Dashboard (Cloudflare Pages) & local Vite dev
 app.use(
   '/api/*',
   cors({
-    origin: '*',
+    origin: (origin) => {
+      if (!origin) return 'https://orchesta-dashboard.pages.dev';
+      if (
+        origin === 'https://orchesta-dashboard.pages.dev' ||
+        origin.endsWith('.orchesta-dashboard.pages.dev') ||
+        origin.startsWith('http://localhost:')
+      ) {
+        return origin;
+      }
+      return 'https://orchesta-dashboard.pages.dev';
+    },
     allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowHeaders: ['Content-Type', 'Authorization', 'Cf-Access-Jwt-Assertion'],
   })

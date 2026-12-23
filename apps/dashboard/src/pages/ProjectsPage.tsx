@@ -59,7 +59,7 @@ export function ProjectsPage() {
             <Workflow className="w-5 h-5 text-indigo-400" />
             Proyectos — Flujos Visuales estilo n8n
           </h1>
-          <p className="text-xs text-slate-400 mt-1">
+          <p className="text-xs text-zinc-400 mt-1">
             Cada proyecto tiene su propio canvas de nodos conectados ejecutado en Cloudflare.
           </p>
         </div>
@@ -75,30 +75,30 @@ export function ProjectsPage() {
       {showNew && (
         <form
           onSubmit={handleCreate}
-          className="bg-slate-900 border border-indigo-500/40 rounded-2xl p-5 space-y-4"
+          className="bg-[#111113] border border-indigo-500/40 rounded-2xl p-5 space-y-4"
         >
           <h2 className="text-sm font-semibold text-white">Crear Proyecto con Flujo n8n</h2>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs text-slate-400 mb-1">Nombre del Proyecto</label>
+              <label className="block text-xs text-zinc-400 mb-1">Nombre del Proyecto</label>
               <input
                 type="text"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="Ej: Análisis de Competidores SaaS"
                 required
-                className="w-full px-3.5 py-2 rounded-lg bg-slate-950 border border-slate-800 text-sm text-white"
+                className="w-full px-3.5 py-2 rounded-lg bg-[#09090b] border border-white/[0.08] text-sm text-white"
               />
             </div>
             <div>
-              <label className="block text-xs text-slate-400 mb-1">Objetivo Verificable</label>
+              <label className="block text-xs text-zinc-400 mb-1">Objetivo Verificable</label>
               <input
                 type="text"
                 value={objective}
                 onChange={(e) => setObjective(e.target.value)}
                 placeholder="Ej: Investigar 5 competidores y generar informe de precios"
                 required
-                className="w-full px-3.5 py-2 rounded-lg bg-slate-950 border border-slate-800 text-sm text-white"
+                className="w-full px-3.5 py-2 rounded-lg bg-[#09090b] border border-white/[0.08] text-sm text-white"
               />
             </div>
           </div>
@@ -106,7 +106,7 @@ export function ProjectsPage() {
             <button
               type="button"
               onClick={() => setShowNew(false)}
-              className="px-3.5 py-1.5 rounded-lg text-xs text-slate-400 hover:text-white"
+              className="px-3.5 py-1.5 rounded-lg text-xs text-zinc-400 hover:text-white"
             >
               Cancelar
             </button>
@@ -126,7 +126,7 @@ export function ProjectsPage() {
           <Link
             key={p.id}
             to={`/projects/${p.id}`}
-            className="bg-slate-900/80 border border-slate-800 hover:border-indigo-500/50 rounded-2xl p-5 flex flex-col justify-between transition-all group"
+            className="glass-card border border-white/[0.08] hover:border-indigo-500/50 rounded-2xl p-5 flex flex-col justify-between transition-all group"
           >
             <div>
               <div className="flex items-center justify-between mb-2">
@@ -140,9 +140,9 @@ export function ProjectsPage() {
               <h3 className="text-base font-semibold text-white group-hover:text-indigo-300 transition-colors">
                 {p.name}
               </h3>
-              <p className="text-xs text-slate-400 mt-1.5 line-clamp-3">{p.objective}</p>
+              <p className="text-xs text-zinc-400 mt-1.5 line-clamp-3">{p.objective}</p>
             </div>
-            <div className="mt-4 pt-3 border-t border-slate-800/80 flex items-center justify-between text-xs text-indigo-400 font-medium">
+            <div className="mt-4 pt-3 border-t border-white/[0.08]/80 flex items-center justify-between text-xs text-indigo-400 font-medium">
               <span>Abrir Editor de Flujo</span>
               <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-1 transition-transform" />
             </div>

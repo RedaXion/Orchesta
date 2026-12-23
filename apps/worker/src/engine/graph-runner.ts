@@ -2,13 +2,17 @@ import type { Env } from '../types/env';
 import { newId, nowIso } from '../lib/ids';
 import { callTier0Llm } from '../lib/llm';
 import { recordAudit } from '../lib/audit';
+import { sendTelegramMessage } from '../routes/telegram';
+import { executeSingleTool } from './harmon-actions';
 
 export interface GraphNodeData {
   label: string;
   nodeType: 'trigger' | 'agent' | 'tool' | 'condition' | 'approval' | 'output';
   agentId?: string;
   prompt?: string;
-  toolName?: string;
+  toolName?: 'create_personal_task' | 'send_telegram' | 'generate_pdf' | 'generate_ppt' | 'web_fetch';
+  toolUrl?: string;
+  cronExpression?: string;
   conditionKeyword?: string;
   description?: string;
 }
@@ -63,7 +67,7 @@ export function buildDefaultStarterGraph(projectName: string, objective: string)
           label: 'Agente Research — Investigar',
           nodeType: 'agent',
           agentId: 'research',
-          prompt: `A partir del plan recibido, redacta un analisis practico de oportunidades, riesgos y recomendaciones accionables en Markdown.`,
+          prompt: `A partir del plan recibido, redacta un análisis práctico de oportunidades, riesgos y recomendaciones accionables en Markdown.`,
         },
       },
       {
@@ -74,7 +78,7 @@ export function buildDefaultStarterGraph(projectName: string, objective: string)
           label: 'Agente QA — Auditar',
           nodeType: 'agent',
           agentId: 'qa',
-          prompt: `Evalua el plan recibido: detecta huecos, riesgos de costo o seguridad y da un veredicto claro (APROBADO o AJUSTAR).`,
+          prompt: `Evalúa el plan recibido: detecta huecos, riesgos de costo o seguridad y da un veredicto claro (APROBADO o AJUSTAR).`,
         },
       },
       {
@@ -84,7 +88,7 @@ export function buildDefaultStarterGraph(projectName: string, objective: string)
         data: {
           label: 'Guardar Entregable',
           nodeType: 'output',
-          description: 'Consolida las salidas en un reporte guardado en el proyecto',
+          description: 'Consolida las salidas en un reporte guardado en Biblioteca',
         },
       },
     ],
@@ -98,9 +102,6 @@ export function buildDefaultStarterGraph(projectName: string, objective: string)
   };
 }
 
-/**
- * Topological sort (Kahn's algorithm) — returns ordered node IDs or throws if cycle detected.
- */
 export function topologicalSort(nodes: GraphNode[], edges: GraphEdge[]): GraphNode[] {
   const nodeMap = new Map(nodes.map((n) => [n.id, n]));
   const inDegree = new Map<string, number>(nodes.map((n) => [n.id, 0]));
@@ -129,22 +130,25 @@ export function topologicalSort(nodes: GraphNode[], edges: GraphEdge[]): GraphNo
   }
 
   if (ordered.length !== nodes.length) {
-    throw new Error('El flujo contiene un ciclo infinito. Elimina la conexion circular antes de ejecutar.');
+    throw new Error('El flujo contiene un ciclo infinito. Elimina la conexión circular antes de ejecutar.');
   }
 
   return ordered;
 }
 
 /**
- * Executes an n8n-style project workflow graph node-by-node in topological order,
- * persisting each node's input, output, status, and duration to D1.
+ * Executes an n8n-style project workflow graph node-by-node in topological order with:
+ * - Real IF condition branching (skips downstream nodes if condition is false)
+ * - 5 real tools: send_telegram, create_personal_task, generate_pdf, generate_ppt, web_fetch
+ * - Real HITL pause + resume support (`resumeAfterNodeId`)
  */
 export async function executeProjectGraph(
   env: Env,
   project: { id: string; name: string; objective: string },
   nodes: GraphNode[],
   edges: GraphEdge[],
-  triggerType = 'MANUAL'
+  triggerType = 'MANUAL',
+  options?: { resumeAfterNodeId?: string; seedOutputs?: Record<string, Record<string, unknown>> }
 ): Promise<{
   runId: string;
   status: 'COMPLETED' | 'WAITING_APPROVAL' | 'FAILED';
@@ -167,7 +171,10 @@ export async function executeProjectGraph(
     .bind(runId, project.id, triggerType, startedAt)
     .run();
 
-  const outputsByNode = new Map<string, Record<string, unknown>>();
+  const outputsByNode = new Map<string, Record<string, unknown>>(
+    Object.entries(options?.seedOutputs ?? {})
+  );
+  const blockedNodes = new Set<string>();
   const nodeRuns: Array<{
     node_id: string;
     node_label: string;
@@ -179,10 +186,39 @@ export async function executeProjectGraph(
 
   let finalStatus: 'COMPLETED' | 'WAITING_APPROVAL' | 'FAILED' = 'COMPLETED';
   let errorMessage: string | null = null;
+  let skippingUntilResume = Boolean(options?.resumeAfterNodeId);
 
   for (const node of ordered) {
-    const nodeStart = Date.now();
+    if (skippingUntilResume) {
+      if (node.id === options?.resumeAfterNodeId) {
+        skippingUntilResume = false;
+      }
+      continue;
+    }
+
     const incomingIds = edges.filter((e) => e.target === node.id).map((e) => e.source);
+
+    // Real IF branching: if ALL upstream parents were blocked/failed condition, skip this node
+    if (incomingIds.length > 0 && incomingIds.every((id) => blockedNodes.has(id))) {
+      blockedNodes.add(node.id);
+      await env.DB.prepare(
+        `INSERT INTO graph_node_runs (id, run_id, node_id, node_type, node_label, status, input_json, output_json, duration_ms, executed_at)
+         VALUES (?, ?, ?, ?, ?, 'SKIPPED', '{}', '{"reason":"Rama condicional no cumplida"}', 0, ?)`
+      )
+        .bind(newId('gnr'), runId, node.id, node.data.nodeType, node.data.label, nowIso())
+        .run();
+      nodeRuns.push({
+        node_id: node.id,
+        node_label: node.data.label,
+        node_type: node.data.nodeType,
+        status: 'SKIPPED',
+        output: { reason: 'Rama condicional no cumplida' },
+        duration_ms: 0,
+      });
+      continue;
+    }
+
+    const nodeStart = Date.now();
     const inputPayload: Record<string, unknown> = {
       project: project.name,
       upstream: incomingIds.map((id) => ({
@@ -190,6 +226,18 @@ export async function executeProjectGraph(
         output: outputsByNode.get(id) ?? null,
       })),
     };
+
+    const upstreamReadableText = incomingIds
+      .map((id) => {
+        const prev = outputsByNode.get(id);
+        if (!prev) return '';
+        if (typeof prev.text === 'string') return prev.text;
+        if (typeof prev.markdown === 'string') return prev.markdown;
+        return JSON.stringify(prev);
+      })
+      .filter(Boolean)
+      .join('\n\n')
+      .slice(0, 3500);
 
     try {
       let nodeStatus: 'COMPLETED' | 'WAITING_APPROVAL' | 'SKIPPED' = 'COMPLETED';
@@ -200,29 +248,22 @@ export async function executeProjectGraph(
           triggered_at: nowIso(),
           trigger_type: triggerType,
           project_objective: project.objective,
+          cron: node.data.cronExpression || 'manual',
         };
       } else if (node.data.nodeType === 'agent') {
-        const upstreamText = incomingIds
-          .map((id) => {
-            const prev = outputsByNode.get(id);
-            return prev ? `[Entrada de ${id}]: ${JSON.stringify(prev).slice(0, 1200)}` : '';
-          })
-          .filter(Boolean)
-          .join('\n\n');
-
         const llm = await callTier0Llm(
           env,
           [
             {
               role: 'system',
-              content: `Eres el agente "${node.data.agentId ?? 'ceo'}" ejecutando el nodo "${node.data.label}" dentro del flujo visual del proyecto "${project.name}". Responde en espanol de forma estructurada, concreta y util.`,
+              content: `Eres el agente "${node.data.agentId ?? 'ceo'}" ejecutando el nodo "${node.data.label}" dentro del flujo visual del proyecto "${project.name}". Responde en español de forma estructurada, concreta y útil.`,
             },
             {
               role: 'user',
-              content: `Instruccion del nodo: ${node.data.prompt || project.objective}\n\n${upstreamText}`,
+              content: `Instrucción del nodo: ${node.data.prompt || project.objective}\n\n${upstreamReadableText ? `Contexto de nodos anteriores:\n${upstreamReadableText}` : ''}`,
             },
           ],
-          { maxTokens: 550, agentId: node.data.agentId ?? 'ceo', projectId: project.id }
+          { maxTokens: 650, agentId: node.data.agentId ?? 'ceo', projectId: project.id, speed: 'fast' }
         );
         output = {
           agent: node.data.agentId ?? 'ceo',
@@ -231,9 +272,13 @@ export async function executeProjectGraph(
         };
       } else if (node.data.nodeType === 'tool') {
         const toolName = node.data.toolName ?? 'create_personal_task';
-        if (toolName === 'create_personal_task') {
+
+        if (toolName === 'send_telegram') {
+          const msg = `⚡ *Flujo ${project.name}* (${node.data.label}):\n\n${(upstreamReadableText || project.objective).slice(0, 1500)}`;
+          const sent = await sendTelegramMessage(env, msg);
+          output = { tool: 'send_telegram', sent };
+        } else if (toolName === 'create_personal_task') {
           const ptkId = newId('ptk');
-          const upstreamSummary = JSON.stringify(inputPayload.upstream).slice(0, 300);
           await env.DB.prepare(
             `INSERT INTO personal_tasks (id, title, notes, bucket, priority, source, source_ref_id, status, created_at, updated_at)
              VALUES (?, ?, ?, 'TODAY_FOCUS', 8, 'AGENT', ?, 'OPEN', ?, ?)`
@@ -241,32 +286,59 @@ export async function executeProjectGraph(
             .bind(
               ptkId,
               `[${project.name}] ${node.data.label}`.slice(0, 180),
-              upstreamSummary,
+              upstreamReadableText.slice(0, 800),
               runId,
               nowIso(),
               nowIso()
             )
             .run();
-          output = { tool: toolName, created_personal_task_id: ptkId };
+          output = { tool: 'create_personal_task', created_personal_task_id: ptkId };
+        } else if (toolName === 'generate_pdf' || toolName === 'generate_ppt') {
+          const toolCallName = toolName === 'generate_ppt' ? 'generate_presentation' : 'generate_pdf_report';
+          const { result } = await executeSingleTool(
+            env,
+            {
+              name: toolCallName,
+              args: {
+                title: `${project.name} — ${node.data.label}`,
+                topic: upstreamReadableText || project.objective,
+              },
+            },
+            { tasks: [], finances: [] },
+            nowIso()
+          );
+          output = { tool: toolName, ...result };
+        } else if (toolName === 'web_fetch') {
+          const targetUrl = (node.data.toolUrl || '').trim();
+          if (!targetUrl) throw new Error('Configura una URL en el nodo web_fetch.');
+          const res = await fetch(`https://r.jina.ai/${targetUrl}`, {
+            headers: { Accept: 'text/plain' },
+          });
+          const md = res.ok ? (await res.text()).slice(0, 3500) : `HTTP ${res.status}`;
+          output = { tool: 'web_fetch', url: targetUrl, markdown: md };
         } else {
-          output = { tool: toolName, status: 'executed', note: node.data.description ?? 'Tool OK' };
+          output = { tool: toolName, status: 'executed' };
         }
       } else if (node.data.nodeType === 'condition') {
         const keyword = (node.data.conditionKeyword ?? 'APROBADO').toLowerCase();
-        const combined = JSON.stringify(inputPayload.upstream).toLowerCase();
+        const combined = (upstreamReadableText || JSON.stringify(inputPayload.upstream)).toLowerCase();
         const passed = combined.includes(keyword);
         output = { keyword, passed };
+        if (!passed) {
+          blockedNodes.add(node.id);
+        }
       } else if (node.data.nodeType === 'approval') {
         const approvalTaskId = newId('tsk');
         const approvalId = newId('apr');
         const now = nowIso();
         await env.DB.prepare(
           `INSERT INTO tasks (id, project_id, assigned_agent_id, title, description, verifiable_goal, priority, status, created_at, updated_at)
-           VALUES (?, ?, 'ceo', ?, ?, 'Aprobacion humana en flujo visual', 8, 'WAITING_APPROVAL', ?, ?)`
+           VALUES (?, ?, 'ceo', ?, ?, 'Aprobación humana en flujo visual', 8, 'WAITING_APPROVAL', ?, ?)`
         )
-          .bind(approvalTaskId, project.id, `Aprobacion: ${node.data.label}`, node.data.description ?? project.objective, now, now)
+          .bind(approvalTaskId, project.id, `Aprobación: ${node.data.label}`, node.data.description ?? project.objective, now, now)
           .run();
 
+        const serializedOutputs = Object.fromEntries(outputsByNode.entries());
         await env.DB.prepare(
           `INSERT INTO approvals (id, task_id, project_id, requesting_agent_id, action_type, title, description, risk_level, payload_json, status, created_at)
            VALUES (?, ?, ?, 'ceo', 'WORKFLOW_GATE', ?, ?, 'HIGH', ?, 'PENDING', ?)`
@@ -275,12 +347,17 @@ export async function executeProjectGraph(
             approvalId,
             approvalTaskId,
             project.id,
-            node.data.label,
-            node.data.description ?? 'El flujo requiere tu aprobacion para continuar.',
-            JSON.stringify({ runId, nodeId: node.id, upstream: inputPayload.upstream }),
+            `${project.name}: ${node.data.label}`,
+            node.data.description ?? 'El flujo requiere tu aprobación para continuar.',
+            JSON.stringify({ runId, projectId: project.id, nodeId: node.id, seedOutputs: serializedOutputs }),
             now
           )
           .run();
+
+        await sendTelegramMessage(
+          env,
+          `🛑 *Aprobación pendiente en Orquesta*\nProyecto: ${project.name}\nPaso: ${node.data.label}\nRevísalo en: https://orchesta-dashboard.pages.dev/agents`
+        );
 
         nodeStatus = 'WAITING_APPROVAL';
         finalStatus = 'WAITING_APPROVAL';
@@ -289,35 +366,39 @@ export async function executeProjectGraph(
         const sections = incomingIds.map((id) => {
           const prev = outputsByNode.get(id);
           const text = typeof prev?.text === 'string' ? prev.text : JSON.stringify(prev ?? {}, null, 2);
-          return `## Salida de ${id}\n\n${text}`;
+          return { heading: `Salida de ${id}`, body: text };
         });
-        const report = `# Reporte de Flujo — ${project.name}\n\n- **Run ID:** ${runId}\n- **Fecha:** ${nowIso()}\n\n${sections.join('\n\n---\n\n')}`;
+        const payload = JSON.stringify({
+          title: `Reporte: ${project.name}`,
+          subtitle: `Ejecución ${runId} · ${nowIso().slice(0, 10)}`,
+          sections,
+        });
         const artId = newId('art');
-        const r2Key = `projects/${project.id}/runs/${runId}/report.md`;
+        const r2Key = `projects/${project.id}/runs/${runId}/report.json`;
 
         if (env.ARTIFACTS) {
-          await env.ARTIFACTS.put(r2Key, report, {
-            httpMetadata: { contentType: 'text/markdown; charset=utf-8' },
+          await env.ARTIFACTS.put(r2Key, payload, {
+            httpMetadata: { contentType: 'application/json; charset=utf-8' },
           });
         }
 
         await env.DB.prepare(
           `INSERT INTO artifacts (id, project_id, created_by_agent_id, title, artifact_type, mime_type, r2_key, size_bytes, summary, content, created_at)
-           VALUES (?, ?, 'ceo', ?, 'REPORT', 'text/markdown', ?, ?, ?, ?, ?)`
+           VALUES (?, ?, 'ceo', ?, 'PDF_REPORT', 'application/json', ?, ?, ?, ?, ?)`
         )
           .bind(
             artId,
             project.id,
             `Reporte Flujo: ${project.name}`,
             r2Key,
-            new TextEncoder().encode(report).byteLength,
-            report.slice(0, 260),
-            env.ARTIFACTS ? null : report,
+            new TextEncoder().encode(payload).byteLength,
+            `Reporte generado por flujo visual (${sections.length} secciones).`,
+            env.ARTIFACTS ? null : payload,
             nowIso()
           )
           .run();
 
-        output = { artifact_id: artId, r2_key: r2Key, preview: report.slice(0, 600) };
+        output = { artifact_id: artId, r2_key: r2Key, sections_count: sections.length };
       }
 
       const durationMs = Date.now() - nodeStart;
@@ -389,9 +470,9 @@ export async function executeProjectGraph(
 
   const summary =
     finalStatus === 'COMPLETED'
-      ? `Flujo completado (${nodeRuns.length}/${ordered.length} nodos ejecutados).`
+      ? `Flujo completado (${nodeRuns.length}/${ordered.length} nodos procesados).`
       : finalStatus === 'WAITING_APPROVAL'
-      ? `Flujo pausado esperando aprobacion humana.`
+      ? `Flujo pausado esperando aprobación humana.`
       : `Flujo detenido por error: ${errorMessage}`;
 
   await env.DB.prepare(

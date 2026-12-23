@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import type { Env } from '../types/env';
 import { nowIso } from '../lib/ids';
 import { isGlobalPaused, recordAudit } from '../lib/audit';
+import { getOwnerTelegramChatId, sendTelegramMessage } from './telegram';
 
 export const systemRouter = new Hono<{ Bindings: Env }>();
 
@@ -84,4 +85,46 @@ systemRouter.post('/setup-telegram', async (c) => {
   });
   const data = await res.json();
   return c.json({ webhook_url: `${origin}/api/telegram/webhook`, telegram: data });
+});
+
+systemRouter.post('/test-briefing', async (c) => {
+  const ownerChatId = await getOwnerTelegramChatId(c.env);
+  if (!ownerChatId) {
+    return c.json({ error: 'Aún no has enviado /start a @Harmon_O_bot' }, 400);
+  }
+  const [tasksRes, emailsRes, debtsRes] = await Promise.all([
+    c.env.DB.prepare(
+      `SELECT title, micro_step FROM personal_tasks WHERE status = 'OPEN' ORDER BY CASE bucket WHEN 'TODAY_FOCUS' THEN 1 ELSE 2 END, priority DESC LIMIT 3`
+    ).all<{ title: string; micro_step: string }>(),
+    c.env.DB.prepare(
+      `SELECT provider, subject FROM emails WHERE is_read = 0 ORDER BY received_at DESC LIMIT 3`
+    ).all<{ provider: string; subject: string }>(),
+    c.env.DB.prepare(
+      `SELECT COALESCE(SUM(amount_clp), 0) AS total FROM personal_finances WHERE entry_type = 'DEBT' AND status = 'ACTIVE'`
+    ).first<{ total: number }>(),
+  ]);
+
+  const daysToInternado = Math.max(
+    0,
+    Math.ceil((new Date('2027-01-04T08:00:00-03:00').getTime() - Date.now()) / (1000 * 60 * 60 * 24))
+  );
+
+  const briefing = [
+    `☀️ Briefing Orquesta — Internado Med. Interna en ${daysToInternado} días`,
+    ``,
+    `🔥 Foco de Hoy:`,
+    ...(tasksRes.results.length > 0
+      ? tasksRes.results.map((t, i) => `${i + 1}. ${t.title}${t.micro_step ? ` (⚡ ${t.micro_step})` : ''}`)
+      : ['• Sin pendientes urgentes.']),
+    ``,
+    `📬 Correos sin leer (${emailsRes.results.length}):`,
+    ...(emailsRes.results.length > 0
+      ? emailsRes.results.map((e) => `• [${e.provider}] ${e.subject}`)
+      : ['• Bandeja limpia.']),
+    ``,
+    `💰 Deudas activas: $${(debtsRes?.total ?? 0).toLocaleString('es-CL')} CLP`,
+  ].join('\n');
+
+  const ok = await sendTelegramMessage(c.env, briefing, ownerChatId);
+  return c.json({ sent: ok });
 });

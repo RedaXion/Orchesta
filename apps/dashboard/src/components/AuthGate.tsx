@@ -33,8 +33,8 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
   }
 
   return (
-    <div className="min-h-screen bg-slate-950 flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl p-7 shadow-2xl">
+    <div className="min-h-screen bg-[#09090b] flex items-center justify-center p-4">
+      <div className="w-full max-w-md bg-[#111113] border border-white/[0.08] rounded-2xl p-7 shadow-2xl">
         <div className="flex items-center gap-3 mb-6">
           <img src="/logo.jpg" alt="Orquesta" className="w-10 h-10 rounded-xl object-cover ring-1 ring-white/15" />
           <div>
@@ -45,7 +45,7 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-xs font-medium text-slate-400 mb-1.5">
+            <label className="block text-xs font-medium text-zinc-400 mb-1.5">
               URL del Control Plane (Cloudflare Worker)
             </label>
             <input
@@ -53,23 +53,23 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
               value={apiUrl}
               onChange={(e) => setApiUrl(e.target.value)}
               required
-              className="w-full px-3.5 py-2.5 rounded-lg bg-slate-950 border border-slate-800 text-sm text-slate-100 focus:outline-none focus:border-indigo-500"
+              className="w-full px-3.5 py-2.5 rounded-lg bg-[#09090b] border border-white/[0.08] text-sm text-slate-100 focus:outline-none focus:border-indigo-500"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-400 mb-1.5">
+            <label className="block text-xs font-medium text-zinc-400 mb-1.5">
               ADMIN_API_KEY
             </label>
             <div className="relative">
-              <Lock className="w-4 h-4 text-slate-500 absolute left-3.5 top-3" />
+              <Lock className="w-4 h-4 text-zinc-500 absolute left-3.5 top-3" />
               <input
                 type="password"
                 value={apiKey}
                 onChange={(e) => setApiKey(e.target.value)}
                 placeholder="Pega tu clave de apps/worker/.dev.vars"
                 required
-                className="w-full pl-10 pr-3.5 py-2.5 rounded-lg bg-slate-950 border border-slate-800 text-sm text-slate-100 focus:outline-none focus:border-indigo-500"
+                className="w-full pl-10 pr-3.5 py-2.5 rounded-lg bg-[#09090b] border border-white/[0.08] text-sm text-slate-100 focus:outline-none focus:border-indigo-500"
               />
             </div>
           </div>

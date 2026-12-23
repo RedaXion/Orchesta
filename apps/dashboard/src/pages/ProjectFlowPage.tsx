@@ -42,16 +42,18 @@ interface OrchestaNodeData extends Record<string, unknown> {
   nodeType: NodeKind;
   agentId?: string;
   prompt?: string;
-  toolName?: string;
+  toolName?: 'create_personal_task' | 'send_telegram' | 'generate_pdf' | 'generate_ppt' | 'web_fetch';
+  toolUrl?: string;
+  cronExpression?: string;
   conditionKeyword?: string;
   description?: string;
-  runStatus?: 'COMPLETED' | 'WAITING_APPROVAL' | 'FAILED' | 'RUNNING';
+  runStatus?: 'COMPLETED' | 'WAITING_APPROVAL' | 'FAILED' | 'RUNNING' | 'SKIPPED';
 }
 
 interface NodeRunRecord {
   node_id: string;
   node_label: string;
-  status: 'COMPLETED' | 'WAITING_APPROVAL' | 'FAILED' | 'RUNNING';
+  status: 'COMPLETED' | 'WAITING_APPROVAL' | 'FAILED' | 'RUNNING' | 'SKIPPED';
   output_json?: string;
   output?: Record<string, unknown>;
   duration_ms: number;
@@ -73,14 +75,14 @@ function OrchestaNode({ data, selected }: NodeProps<Node<OrchestaNodeData>>) {
 
   return (
     <div
-      className={`min-w-[210px] max-w-[240px] rounded-xl bg-slate-900 border-2 ${style.border} ${
+      className={`min-w-[210px] max-w-[240px] rounded-xl bg-[#111113] border-2 ${style.border} ${
         selected ? 'ring-2 ring-white/50 shadow-xl' : 'shadow-lg'
       } transition-all`}
     >
       {kind !== 'trigger' && (
         <Handle type="target" position={Position.Left} className="!w-3 !h-3 !bg-slate-400 !border-slate-900" />
       )}
-      <div className="px-3 py-2 border-b border-slate-800 flex items-center justify-between gap-2">
+      <div className="px-3 py-2 border-b border-white/[0.08] flex items-center justify-between gap-2">
         <span className={`inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase px-2 py-0.5 rounded-md ${style.badge}`}>
           <Icon className="w-3 h-3" />
           {kind}
@@ -95,7 +97,7 @@ function OrchestaNode({ data, selected }: NodeProps<Node<OrchestaNodeData>>) {
           <div className="text-[11px] text-indigo-300 mt-0.5">Agente: {data.agentId}</div>
         )}
         {data.description && (
-          <div className="text-[11px] text-slate-400 mt-1 line-clamp-2">{data.description}</div>
+          <div className="text-[11px] text-zinc-400 mt-1 line-clamp-2">{data.description}</div>
         )}
       </div>
       {kind !== 'output' && (
@@ -251,9 +253,9 @@ export function ProjectFlowPage() {
     : '';
 
   return (
-    <div className="h-screen flex flex-col bg-slate-950">
+    <div className="h-screen flex flex-col bg-[#09090b]">
       {/* Top Toolbar */}
-      <header className="px-4 py-3 border-b border-slate-800 bg-slate-900/90 flex items-center justify-between gap-4">
+      <header className="px-4 py-3 border-b border-white/[0.08] bg-[#0c0c0e]/95 flex items-center justify-between gap-4">
         <div className="flex items-center gap-3">
           <Link
             to="/projects"
@@ -263,7 +265,7 @@ export function ProjectFlowPage() {
           </Link>
           <div>
             <h1 className="text-sm font-semibold text-white">{projectName}</h1>
-            <p className="text-[11px] text-slate-400">
+            <p className="text-[11px] text-zinc-400">
               Editor Visual estilo n8n · Arrastra nodos, conéctalos y ejecuta en Cloudflare
             </p>
           </div>
@@ -304,8 +306,8 @@ export function ProjectFlowPage() {
       {/* Main Editor Area */}
       <div className="flex-1 flex overflow-hidden">
         {/* Left Node Palette */}
-        <aside className="w-48 border-r border-slate-800 bg-slate-900/60 p-3 space-y-2 overflow-y-auto">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 px-1 mb-2">
+        <aside className="w-48 border-r border-white/[0.08] bg-[#0c0c0e]/80 p-3 space-y-2 overflow-y-auto">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400 px-1 mb-2">
             Agregar Nodo
           </div>
           {(
@@ -321,10 +323,10 @@ export function ProjectFlowPage() {
             <button
               key={kind}
               onClick={() => addNewNode(kind)}
-              className="w-full flex items-center justify-between px-3 py-2 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-800 text-xs text-slate-200 transition-colors"
+              className="w-full flex items-center justify-between px-3 py-2 rounded-lg bg-[#09090b] hover:bg-slate-800 border border-white/[0.08] text-xs text-slate-200 transition-colors"
             >
               <span>{label}</span>
-              <Plus className="w-3.5 h-3.5 text-slate-400" />
+              <Plus className="w-3.5 h-3.5 text-zinc-400" />
             </button>
           ))}
         </aside>
@@ -354,14 +356,14 @@ export function ProjectFlowPage() {
 
         {/* Right Node Inspector */}
         {selectedNode && (
-          <aside className="w-80 border-l border-slate-800 bg-slate-900/90 p-4 overflow-y-auto space-y-4">
+          <aside className="w-80 border-l border-white/[0.08] bg-[#0c0c0e]/95 p-4 overflow-y-auto space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="text-xs font-semibold uppercase tracking-wider text-indigo-300">
                 Inspector de Nodo
               </h2>
               <button
                 onClick={deleteSelectedNode}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-slate-800"
+                className="p-1.5 rounded-lg text-zinc-400 hover:text-rose-400 hover:bg-slate-800"
                 title="Eliminar nodo"
               >
                 <Trash2 className="w-4 h-4" />
@@ -369,23 +371,23 @@ export function ProjectFlowPage() {
             </div>
 
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Nombre</label>
+              <label className="block text-[11px] text-zinc-400 mb-1">Nombre</label>
               <input
                 type="text"
                 value={selectedNode.data.label}
                 onChange={(e) => updateSelectedData({ label: e.target.value })}
-                className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-xs text-white"
+                className="w-full px-3 py-2 rounded-lg bg-[#09090b] border border-white/[0.08] text-xs text-white"
               />
             </div>
 
             {selectedNode.data.nodeType === 'agent' && (
               <>
                 <div>
-                  <label className="block text-[11px] text-slate-400 mb-1">Agente Asignado</label>
+                  <label className="block text-[11px] text-zinc-400 mb-1">Agente Asignado</label>
                   <select
                     value={selectedNode.data.agentId || 'ceo'}
                     onChange={(e) => updateSelectedData({ agentId: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-xs text-white"
+                    className="w-full px-3 py-2 rounded-lg bg-[#09090b] border border-white/[0.08] text-xs text-white"
                   >
                     <option value="ceo">CEO / Orquestador</option>
                     <option value="research">Research & Intelligence</option>
@@ -397,38 +399,88 @@ export function ProjectFlowPage() {
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[11px] text-slate-400 mb-1">Instrucción / Prompt</label>
+                  <label className="block text-[11px] text-zinc-400 mb-1">Instrucción / Prompt</label>
                   <textarea
                     rows={5}
                     value={selectedNode.data.prompt || ''}
                     onChange={(e) => updateSelectedData({ prompt: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-xs text-white"
+                    className="w-full px-3 py-2 rounded-lg bg-[#09090b] border border-white/[0.08] text-xs text-white"
                   />
                 </div>
               </>
             )}
 
+            {selectedNode.data.nodeType === 'trigger' && (
+              <div>
+                <label className="block text-[11px] text-zinc-400 mb-1">
+                  Programación Cron UTC (opcional, vacío = manual)
+                </label>
+                <input
+                  type="text"
+                  value={selectedNode.data.cronExpression || ''}
+                  onChange={(e) => updateSelectedData({ cronExpression: e.target.value })}
+                  placeholder="Ej: 0 12 * * 0 (Domingos 09:00 Chile)"
+                  className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-white/10 text-xs text-white"
+                />
+              </div>
+            )}
+
+            {selectedNode.data.nodeType === 'tool' && (
+              <>
+                <div>
+                  <label className="block text-[11px] text-zinc-400 mb-1">Herramienta Real</label>
+                  <select
+                    value={selectedNode.data.toolName || 'send_telegram'}
+                    onChange={(e) =>
+                      updateSelectedData({
+                        toolName: e.target.value as OrchestaNodeData['toolName'],
+                      })
+                    }
+                    className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-white/10 text-xs text-white"
+                  >
+                    <option value="send_telegram">Enviar notificación a Telegram</option>
+                    <option value="create_personal_task">Crear tarea en Foco de Hoy</option>
+                    <option value="generate_pdf">Generar Informe PDF</option>
+                    <option value="generate_ppt">Generar Presentación PPTX</option>
+                    <option value="web_fetch">Leer URL Web (Jina Markdown)</option>
+                  </select>
+                </div>
+                {selectedNode.data.toolName === 'web_fetch' && (
+                  <div>
+                    <label className="block text-[11px] text-zinc-400 mb-1">URL a leer</label>
+                    <input
+                      type="url"
+                      value={selectedNode.data.toolUrl || ''}
+                      onChange={(e) => updateSelectedData({ toolUrl: e.target.value })}
+                      placeholder="https://..."
+                      className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-white/10 text-xs text-white"
+                    />
+                  </div>
+                )}
+              </>
+            )}
+
             {selectedNode.data.nodeType === 'condition' && (
               <div>
-                <label className="block text-[11px] text-slate-400 mb-1">Palabra clave requerida</label>
+                <label className="block text-[11px] text-zinc-400 mb-1">Palabra clave requerida</label>
                 <input
                   type="text"
                   value={selectedNode.data.conditionKeyword || 'APROBADO'}
                   onChange={(e) => updateSelectedData({ conditionKeyword: e.target.value })}
-                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-xs text-white"
+                  className="w-full px-3 py-2 rounded-lg bg-[#09090b] border border-white/[0.08] text-xs text-white"
                 />
               </div>
             )}
 
             {formattedOutput && (
-              <div className="pt-3 border-t border-slate-800">
+              <div className="pt-3 border-t border-white/[0.08]">
                 <div className="flex items-center justify-between mb-1.5">
                   <span className="text-[11px] font-semibold text-emerald-300">
                     Última Salida ({selectedOutput?.duration_ms} ms)
                   </span>
-                  <span className="text-[10px] text-slate-400">{selectedOutput?.status}</span>
+                  <span className="text-[10px] text-zinc-400">{selectedOutput?.status}</span>
                 </div>
-                <pre className="p-3 rounded-lg bg-slate-950 border border-slate-800 text-[11px] text-slate-300 overflow-x-auto max-h-64 whitespace-pre-wrap">
+                <pre className="p-3 rounded-lg bg-[#09090b] border border-white/[0.08] text-[11px] text-slate-300 overflow-x-auto max-h-64 whitespace-pre-wrap">
                   {formattedOutput}
                 </pre>
               </div>

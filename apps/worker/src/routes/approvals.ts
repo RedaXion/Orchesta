@@ -3,6 +3,7 @@ import { DecideApprovalSchema } from '@orchesta/shared';
 import type { Env } from '../types/env';
 import { nowIso } from '../lib/ids';
 import { recordAudit } from '../lib/audit';
+import { executeProjectGraph, type GraphEdge, type GraphNode } from '../engine/graph-runner';
 
 export const approvalsRouter = new Hono<{ Bindings: Env }>();
 
@@ -26,13 +27,21 @@ approvalsRouter.post('/:id/decide', async (c) => {
   }
 
   const approval = await c.env.DB.prepare(
-    `SELECT a.id, a.task_id, a.status, t.workflow_instance_id
+    `SELECT a.id, a.task_id, a.project_id, a.action_type, a.payload_json, a.status, t.workflow_instance_id
      FROM approvals a
      JOIN tasks t ON t.id = a.task_id
      WHERE a.id = ?`
   )
     .bind(id)
-    .first<{ id: string; task_id: string; status: string; workflow_instance_id: string | null }>();
+    .first<{
+      id: string;
+      task_id: string;
+      project_id: string;
+      action_type: string;
+      payload_json: string;
+      status: string;
+      workflow_instance_id: string | null;
+    }>();
 
   if (!approval) return c.json({ error: 'Approval not found' }, 404);
   if (approval.status !== 'PENDING') {
@@ -65,6 +74,38 @@ approvalsRouter.post('/:id/decide', async (c) => {
       });
     } catch {
       // Workflow may already have finished or expired; state is already persisted in D1
+    }
+  }
+
+  // Resume paused n8n Project Graph if this was a WORKFLOW_GATE approval!
+  if (parsed.data.decision === 'APPROVED' && approval.action_type === 'WORKFLOW_GATE') {
+    try {
+      const payload = JSON.parse(approval.payload_json || '{}') as {
+        nodeId?: string;
+        seedOutputs?: Record<string, Record<string, unknown>>;
+      };
+      const [project, graph] = await Promise.all([
+        c.env.DB.prepare(`SELECT id, name, objective FROM projects WHERE id = ?`)
+          .bind(approval.project_id)
+          .first<{ id: string; name: string; objective: string }>(),
+        c.env.DB.prepare(`SELECT nodes_json, edges_json FROM project_graphs WHERE project_id = ?`)
+          .bind(approval.project_id)
+          .first<{ nodes_json: string; edges_json: string }>(),
+      ]);
+      if (project && graph && payload.nodeId) {
+        c.executionCtx.waitUntil(
+          executeProjectGraph(
+            c.env,
+            project,
+            JSON.parse(graph.nodes_json) as GraphNode[],
+            JSON.parse(graph.edges_json) as GraphEdge[],
+            'APPROVAL_RESUME',
+            { resumeAfterNodeId: payload.nodeId, seedOutputs: payload.seedOutputs }
+          )
+        );
+      }
+    } catch {
+      // Best-effort resume
     }
   }
 

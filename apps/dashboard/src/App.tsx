@@ -9,6 +9,7 @@ import { ProjectFlowPage } from './pages/ProjectFlowPage';
 import { TasksPage } from './pages/TasksPage';
 import { InboxPage } from './pages/InboxPage';
 import { FinancesPage } from './pages/FinancesPage';
+import { LibraryPage } from './pages/LibraryPage';
 import { AgentsPage } from './pages/AgentsPage';
 
 export function App() {
@@ -28,6 +29,7 @@ export function App() {
           <Route path="/tasks" element={<TasksPage />} />
           <Route path="/inbox" element={<InboxPage />} />
           <Route path="/finances" element={<FinancesPage />} />
+          <Route path="/library" element={<LibraryPage />} />
           <Route path="/agents" element={<AgentsPage />} />
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
