@@ -32,6 +32,26 @@ export interface ModelOption {
 
 export const MODEL_OPTIONS: ModelOption[] = [
   {
+    key: 'gemini-flash',
+    label: 'Gemini 2.5 Flash',
+    provider: 'gemini',
+    model: 'gemini-2.5-flash',
+    tier: 'FREE',
+    speed: 'Potente',
+    secret: 'GEMINI_API_KEY',
+    description: 'Google AI Studio · Principal (Tool Calling nativo + PDFs/PPTX pro)',
+  },
+  {
+    key: 'gemini-flash-lite',
+    label: 'Gemini 2.5 Flash-Lite',
+    provider: 'gemini',
+    model: 'gemini-2.5-flash-lite',
+    tier: 'FREE',
+    speed: 'Rápido',
+    secret: 'GEMINI_API_KEY',
+    description: 'Google AI Studio · Ultra rápido y máxima cuota gratuita diaria',
+  },
+  {
     key: 'groq-gpt-oss-120b',
     label: 'GPT-OSS 120B (Groq)',
     provider: 'groq',
@@ -60,16 +80,6 @@ export const MODEL_OPTIONS: ModelOption[] = [
     speed: 'Rápido',
     secret: 'GROQ_API_KEY',
     description: 'Groq Free · Respuesta casi instantánea',
-  },
-  {
-    key: 'gemini-flash',
-    label: 'Gemini 2.5 Flash',
-    provider: 'gemini',
-    model: 'gemini-2.5-flash',
-    tier: 'FREE',
-    speed: 'Rápido',
-    secret: 'GEMINI_API_KEY',
-    description: 'Google AI Studio · Tool Calling nativo excelente',
   },
   {
     key: 'anthropic-haiku',
@@ -424,10 +434,15 @@ export async function runHarmonWithTools(
       approxOut: 0,
     });
 
-    // Automatic 429 / 5xx fallback chain so Harmon NEVER fails on Groq TPM limits!
-    const isRateOrServerErr = /429|rate_limit|500|502|503|504/i.test(errMsg);
+    // Automatic 429 / 5xx fallback chain so Harmon NEVER fails on rate limits!
+    const isRateOrServerErr = /429|rate_limit|RESOURCE_EXHAUSTED|500|502|503|504/i.test(errMsg);
     if (isRateOrServerErr) {
-      const fallbackOrder = ['groq-qwen-3.8-27b', 'groq-gpt-oss-20b', 'wai-llama-3.3-70b'];
+      const fallbackOrder = [
+        'gemini-flash-lite',
+        'groq-gpt-oss-120b',
+        'groq-qwen-3.8-27b',
+        'wai-llama-3.3-70b',
+      ];
       const currentIdx = fallbackOrder.indexOf(opt.key);
       const nextKey = fallbackOrder.find((k, idx) => idx > currentIdx && k !== opt.key);
       if (nextKey) {

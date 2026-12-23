@@ -102,7 +102,7 @@ export function OverviewPage() {
   const [archivedMessages, setArchivedMessages] = useState<ChatMessage[]>([]);
   const [models, setModels] = useState<ModelOption[]>([]);
   const [selectedModelKey, setSelectedModelKey] = useState<string>(
-    () => localStorage.getItem('orquesta_model_key') || 'groq-gpt-oss-120b'
+    () => localStorage.getItem('orquesta_model_key') || 'gemini-flash'
   );
 
   const [input, setInput] = useState('');

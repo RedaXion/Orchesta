@@ -69,6 +69,52 @@ export async function callTier0Llm(
   const approxIn = Math.ceil(messages.reduce((acc, m) => acc + m.content.length, 0) / 4);
   let lastError: Error | null = null;
 
+  // Prioritize Gemini 2.5 Flash / Flash-Lite for background agents (Inbox, micro-steps, n8n workflow nodes)
+  if (env.GEMINI_API_KEY) {
+    const geminiModel = options?.speed === 'smart' ? 'gemini-2.5-flash' : 'gemini-2.5-flash-lite';
+    try {
+      const systemText = messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n');
+      const contents = messages
+        .filter((m) => m.role !== 'system')
+        .map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] }));
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}:generateContent`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY },
+          body: JSON.stringify({
+            systemInstruction: systemText ? { parts: [{ text: systemText }] } : undefined,
+            contents,
+            generationConfig: { maxOutputTokens: Math.max(maxTokens, 800) },
+          }),
+        }
+      );
+      if (res.ok) {
+        const data = (await res.json()) as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        };
+        const text = (data.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? '').join('').trim();
+        if (text) {
+          const durationMs = Date.now() - started;
+          await logUsage(env.DB, {
+            agentId: options?.agentId ?? 'ceo',
+            projectId: options?.projectId,
+            taskId: options?.taskId,
+            provider: 'gemini',
+            model: geminiModel,
+            durationMs,
+            status: 'SUCCESS',
+            approxIn,
+            approxOut: Math.ceil(text.length / 4),
+          });
+          return { text, provider: 'gemini', model: geminiModel, durationMs };
+        }
+      }
+    } catch (err) {
+      lastError = err as Error;
+    }
+  }
+
   for (const model of models) {
     try {
       const text = await runWorkersAi(env, model, messages, maxTokens);

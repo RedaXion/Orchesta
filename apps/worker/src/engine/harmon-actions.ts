@@ -302,8 +302,44 @@ export function detectFallbackActions(
 
 async function generateRichJson(env: Env, systemPrompt: string, userPrompt: string): Promise<Record<string, unknown>> {
   let raw = '';
-  if (env.GROQ_API_KEY) {
-    // Use separate Groq TPM buckets (qwen3.8-27b -> gpt-oss-20b -> gpt-oss-120b) before Workers AI fallback
+
+  // 1. Prioritize Gemini 2.5 Flash (native JSON mode, 4096 output tokens, Antigravity-grade quality)
+  if (env.GEMINI_API_KEY) {
+    for (const geminiModel of ['gemini-2.5-flash', 'gemini-2.5-flash-lite']) {
+      try {
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}:generateContent`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY },
+            body: JSON.stringify({
+              systemInstruction: { parts: [{ text: systemPrompt }] },
+              contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+              generationConfig: {
+                maxOutputTokens: 4096,
+                responseMimeType: 'application/json',
+              },
+            }),
+          }
+        );
+        if (res.ok) {
+          const data = (await res.json()) as {
+            candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+          };
+          const text = (data.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? '').join('').trim();
+          if (text) {
+            raw = text;
+            break;
+          }
+        }
+      } catch {
+        // try next model
+      }
+    }
+  }
+
+  // 2. Fallback to Groq
+  if (!raw && env.GROQ_API_KEY) {
     for (const groqModel of ['qwen/qwen3.8-27b', 'openai/gpt-oss-20b', 'openai/gpt-oss-120b']) {
       try {
         const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
@@ -332,6 +368,8 @@ async function generateRichJson(env: Env, systemPrompt: string, userPrompt: stri
       }
     }
   }
+
+  // 3. Final fallback to Cloudflare Workers AI
   if (!raw) {
     const fallback = await callTier0Llm(
       env,
