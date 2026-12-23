@@ -8,6 +8,7 @@ import {
   type FinanceCtx,
   type TaskCtx,
 } from '../engine/harmon-actions';
+import { synthesizeProVoice, transcribeAudio } from '../lib/voice';
 
 export const telegramRouter = new Hono<{ Bindings: Env }>();
 
@@ -101,7 +102,44 @@ async function sendTelegramDocument(
 }
 
 /**
- * Downloads a Telegram voice note (.ogg) and transcribes it in Spanish via Cloudflare Workers AI Whisper ($0).
+ * Sends a studio-quality Spanish neural voice note (OGG/Opus waveform bubble) directly in Telegram.
+ */
+export async function sendTelegramVoice(
+  env: Env,
+  text: string,
+  chatId?: string,
+  caption?: string,
+  replyMarkup?: Record<string, unknown>
+): Promise<{ ok: boolean; error?: string }> {
+  const token = env.TELEGRAM_BOT_TOKEN;
+  const targetChat = chatId ?? (await getOwnerTelegramChatId(env));
+  if (!token || !targetChat) return { ok: false, error: 'Telegram no configurado' };
+
+  try {
+    await sendTelegramChatAction(env, targetChat, 'record_voice');
+    const { bytes } = await synthesizeProVoice(env, text, 'ogg', 'javier');
+    const form = new FormData();
+    form.append('chat_id', targetChat);
+    form.append('voice', new Blob([bytes], { type: 'audio/ogg' }), 'harmon-voice.ogg');
+    if (caption) form.append('caption', caption.slice(0, 900));
+    if (replyMarkup) form.append('reply_markup', JSON.stringify(replyMarkup));
+
+    const res = await fetch(`https://api.telegram.org/bot${token}/sendVoice`, {
+      method: 'POST',
+      body: form,
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      return { ok: false, error: `Telegram sendVoice ${res.status}: ${errText.slice(0, 180)}` };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: (err as Error).message };
+  }
+}
+
+/**
+ * Downloads a Telegram voice note (.ogg) and transcribes it in Spanish via Cloudflare Whisper + Gemini fallback.
  */
 async function transcribeTelegramVoice(env: Env, fileId: string): Promise<string> {
   const token = env.TELEGRAM_BOT_TOKEN;
@@ -118,27 +156,7 @@ async function transcribeTelegramVoice(env: Env, fileId: string): Promise<string
   const bytes = new Uint8Array(await audioRes.arrayBuffer());
   if (bytes.byteLength === 0) throw new Error('Audio vacío');
 
-  const ai = env.AI as unknown as {
-    run: (model: string, input: Record<string, unknown>) => Promise<{ text?: string }>;
-  };
-
-  try {
-    let binary = '';
-    const chunkSize = 0x8000;
-    for (let i = 0; i < bytes.length; i += chunkSize) {
-      binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
-    }
-    const res = await ai.run('@cf/openai/whisper-large-v3-turbo', {
-      audio: btoa(binary),
-      language: 'es',
-    });
-    if (res?.text?.trim()) return res.text.trim();
-  } catch {
-    // Fallback to standard whisper
-  }
-
-  const fallback = await ai.run('@cf/openai/whisper', { audio: [...bytes] });
-  return (fallback?.text ?? '').trim();
+  return transcribeAudio(env, bytes, 'audio/ogg');
 }
 
 function buildPrintableHtml(
@@ -192,7 +210,7 @@ ${bodyHtml}
 
 const QUICK_KEYBOARD = {
   keyboard: [
-    [{ text: '/hoy' }, { text: '/deudas' }],
+    [{ text: '/hoy' }, { text: '/deudas' }, { text: '/llamar' }],
     [{ text: '/correos' }, { text: '/proyectos' }],
   ],
   resize_keyboard: true,
@@ -233,6 +251,21 @@ async function processTelegramUpdate(
       `Hola Christopher, soy Harmon (Orquesta).\n\nPuedes escribirme o enviarme notas de voz 🎤 para:\n• Crear o completar tareas de Foco de Hoy\n• Abonar deudas o registrar gastos en CLP\n• Buscar, archivar o crear borradores de correos\n• Pedirme un PDF o una presentación PPT (te la envío directo aquí)\n\nTambién puedes usar los botones rápidos de abajo.`,
       chatId,
       QUICK_KEYBOARD
+    );
+    return;
+  }
+
+  if (text === '/llamar' || text === '/voz') {
+    await sendTelegramVoice(
+      env,
+      'Hola Christopher, soy Harmon. Estoy conectado a tu Orquesta en tiempo real. Puedes responderme con una nota de voz aquí mismo en Telegram para gestionar tus tareas, deudas, proyectos o correos, o tocar el botón de abajo para abrir una llamada continua en vivo conmigo.',
+      chatId,
+      '🎙️ Voz Pro de Harmon activa · Toca abajo para llamada continua en vivo:',
+      {
+        inline_keyboard: [
+          [{ text: '📞 Abrir Llamada en Vivo con Harmon', url: `${DASHBOARD_URL}/?call=1` }],
+        ],
+      }
     );
     return;
   }
@@ -373,7 +406,18 @@ async function processTelegramUpdate(
       .run();
 
     const badges = executed.length > 0 ? `\n\n${executed.map((e) => `✅ ${e.label}`).join('\n')}` : '';
-    await sendTelegramMessage(env, `${heardPrefix}${cleanReply}${badges}`, chatId);
+    const projectLinks = executed
+      .filter((e) => e.type === 'CREATE_PROJECT' && e.resourceId)
+      .map((e) => `⚡ Abrir flujo n8n: ${DASHBOARD_URL}/projects/${e.resourceId}`)
+      .join('\n');
+    const extraLinks = projectLinks ? `\n\n${projectLinks}` : '';
+    await sendTelegramMessage(env, `${heardPrefix}${cleanReply}${badges}${extraLinks}`, chatId);
+
+    // Reply with Harmon's Pro Voice Note whenever Christopher sent a voice message or asked for audio!
+    const wantsVoice = Boolean(voiceFileId) || /\b(audio|voz|háblame|hablame|llámame|llamame|dímelo|dimelo)\b/i.test(text);
+    if (wantsVoice) {
+      await sendTelegramVoice(env, cleanReply, chatId);
+    }
 
     // If Harmon generated a PDF or Presentation, deliver the document RIGHT HERE in Telegram + deep link!
     for (const act of executed) {

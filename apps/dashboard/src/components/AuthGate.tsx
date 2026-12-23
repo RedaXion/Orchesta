@@ -33,7 +33,7 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
   }
 
   return (
-    <div className="min-h-screen bg-[#09090b] flex items-center justify-center p-4">
+    <div className="min-h-[100dvh] bg-[#09090b] flex items-center justify-center p-4">
       <div className="w-full max-w-md bg-[#111113] border border-white/[0.08] rounded-2xl p-7 shadow-2xl">
         <div className="flex items-center gap-3 mb-6">
           <img src="/logo.jpg" alt="Orquesta" className="w-10 h-10 rounded-xl object-cover ring-1 ring-white/15" />
@@ -53,7 +53,7 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
               value={apiUrl}
               onChange={(e) => setApiUrl(e.target.value)}
               required
-              className="w-full px-3.5 py-2.5 rounded-lg bg-[#09090b] border border-white/[0.08] text-sm text-slate-100 focus:outline-none focus:border-indigo-500"
+              className="w-full px-3.5 py-2.5 rounded-lg bg-[#09090b] border border-white/[0.08] text-[16px] md:text-sm text-slate-100 focus:outline-none focus:border-indigo-500"
             />
           </div>
 
@@ -69,7 +69,7 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
                 onChange={(e) => setApiKey(e.target.value)}
                 placeholder="Pega tu clave de apps/worker/.dev.vars"
                 required
-                className="w-full pl-10 pr-3.5 py-2.5 rounded-lg bg-[#09090b] border border-white/[0.08] text-sm text-slate-100 focus:outline-none focus:border-indigo-500"
+                className="w-full pl-10 pr-3.5 py-2.5 rounded-lg bg-[#09090b] border border-white/[0.08] text-[16px] md:text-sm text-slate-100 focus:outline-none focus:border-indigo-500"
               />
             </div>
           </div>

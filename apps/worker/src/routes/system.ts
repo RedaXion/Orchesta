@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import type { Env } from '../types/env';
 import { nowIso } from '../lib/ids';
 import { isGlobalPaused, recordAudit } from '../lib/audit';
-import { getOwnerTelegramChatId, sendTelegramMessage } from './telegram';
+import { getOwnerTelegramChatId, sendTelegramMessage, sendTelegramVoice } from './telegram';
 
 export const systemRouter = new Hono<{ Bindings: Env }>();
 
@@ -127,4 +127,28 @@ systemRouter.post('/test-briefing', async (c) => {
 
   const ok = await sendTelegramMessage(c.env, briefing, ownerChatId);
   return c.json({ sent: ok });
+});
+
+systemRouter.post('/test-telegram-voice', async (c) => {
+  const ownerChatId = await getOwnerTelegramChatId(c.env);
+  if (!ownerChatId) {
+    return c.json({ error: 'Aún no has enviado /start a @Harmon_O_bot' }, 400);
+  }
+  const body = await c.req.json<{ text?: string }>().catch(() => ({ text: undefined }));
+  const text =
+    body?.text?.trim() ||
+    'Hola Christopher, soy Harmon. Esta es una prueba en vivo de mi nueva voz profesional en Telegram. Ya puedo escucharte, modificar tus tareas, finanzas y proyectos en Orquesta, y responderte con voz natural. Si quieres una llamada continua conmigo, toca el botón de abajo.';
+
+  const res = await sendTelegramVoice(
+    c.env,
+    text,
+    ownerChatId,
+    '🎙️ Prueba de Voz Pro de Harmon (Deepgram Aura-2) · Toca abajo para llamada continua:',
+    {
+      inline_keyboard: [
+        [{ text: '📞 Abrir Llamada en Vivo con Harmon', url: 'https://orchesta-dashboard.pages.dev/?call=1' }],
+      ],
+    }
+  );
+  return c.json(res, res.ok ? 200 : 500);
 });

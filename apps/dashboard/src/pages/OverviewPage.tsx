@@ -20,9 +20,11 @@ import {
   RotateCcw,
   History,
   Cpu,
+  PhoneCall,
 } from 'lucide-react';
-import { apiFetch } from '../lib/api';
+import { apiFetch, fetchHarmonVoiceBlob } from '../lib/api';
 import { ArtifactViewerModal } from '../components/ArtifactViewerModal';
+import { HarmonCallModal } from '../components/HarmonCallModal';
 
 interface ChatMessage {
   id: string;
@@ -99,6 +101,10 @@ export function OverviewPage() {
     const params = new URLSearchParams(window.location.search);
     return params.get('artifact');
   });
+  const [callOpen, setCallOpen] = useState<boolean>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('call') === '1';
+  });
   const [archivedMessages, setArchivedMessages] = useState<ChatMessage[]>([]);
   const [models, setModels] = useState<ModelOption[]>([]);
   const [selectedModelKey, setSelectedModelKey] = useState<string>(
@@ -128,6 +134,7 @@ export function OverviewPage() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
+  const voiceAudioRef = useRef<HTMLAudioElement | null>(null);
 
   const daysToInternado = Math.max(
     0,
@@ -185,24 +192,44 @@ export function OverviewPage() {
     localStorage.setItem('orquesta_model_key', key);
   }
 
+  function stopProVoice() {
+    if (voiceAudioRef.current) {
+      voiceAudioRef.current.pause();
+      voiceAudioRef.current = null;
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+  }
+
   function toggleVoiceReply() {
     setVoiceReply((prev) => {
       const next = !prev;
-      if (!next && typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-      }
+      if (!next) stopProVoice();
       return next;
     });
   }
 
-  function speakText(text: string) {
-    if (!voiceReply || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    window.speechSynthesis.cancel();
-    const utter = new SpeechSynthesisUtterance(text);
-    const bestVoice = pickBestSpanishVoice();
-    if (bestVoice) utter.voice = bestVoice;
-    utter.lang = bestVoice?.lang || 'es-MX';
-    window.speechSynthesis.speak(utter);
+  async function speakText(text: string) {
+    if (!voiceReply) return;
+    stopProVoice();
+    try {
+      const blob = await fetchHarmonVoiceBlob(text);
+      const url = URL.createObjectURL(blob);
+      const audio = new Audio(url);
+      voiceAudioRef.current = audio;
+      audio.onended = () => URL.revokeObjectURL(url);
+      audio.onerror = () => URL.revokeObjectURL(url);
+      await audio.play();
+    } catch {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        const utter = new SpeechSynthesisUtterance(text);
+        const bestVoice = pickBestSpanishVoice();
+        if (bestVoice) utter.voice = bestVoice;
+        utter.lang = bestVoice?.lang || 'es-MX';
+        window.speechSynthesis.speak(utter);
+      }
+    }
   }
 
   /**
@@ -223,8 +250,13 @@ export function OverviewPage() {
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mimeType = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : 'audio/mp4';
-      const recorder = new MediaRecorder(stream, { mimeType });
+      const preferredMime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/aac'].find(
+        (t) => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(t)
+      );
+      const recorder = preferredMime
+        ? new MediaRecorder(stream, { mimeType: preferredMime })
+        : new MediaRecorder(stream);
+      const effectiveMime = recorder.mimeType || preferredMime || 'audio/mp4';
       audioChunksRef.current = [];
 
       recorder.ondataavailable = (ev) => {
@@ -233,13 +265,14 @@ export function OverviewPage() {
 
       recorder.onstop = async () => {
         stream.getTracks().forEach((t) => t.stop());
-        const blob = new Blob(audioChunksRef.current, { type: mimeType });
-        if (blob.size < 400) return;
+        const blob = new Blob(audioChunksRef.current, { type: effectiveMime });
+        if (blob.size < 300) return;
 
         setTranscribing(true);
         try {
           const form = new FormData();
-          form.append('audio', blob, mimeType.includes('webm') ? 'voice.webm' : 'voice.mp4');
+          const ext = effectiveMime.includes('webm') ? 'webm' : effectiveMime.includes('ogg') ? 'ogg' : 'mp4';
+          form.append('audio', blob, `voice.${ext}`);
           const res = await apiFetch<{ text: string }>('/api/chat/transcribe', {
             method: 'POST',
             body: form,
@@ -399,6 +432,13 @@ export function OverviewPage() {
 
               <div className="flex sm:hidden items-center gap-1.5">
                 <button
+                  onClick={() => setCallOpen(true)}
+                  title="Llamar a Harmon (Voz Pro)"
+                  className="p-2 rounded-lg bg-emerald-500/15 border border-emerald-400/35 text-emerald-300"
+                >
+                  <PhoneCall className="w-3.5 h-3.5" />
+                </button>
+                <button
                   onClick={openHistory}
                   title="Historial"
                   className="p-2 rounded-lg bg-white/[0.04] border border-white/[0.08] text-zinc-300"
@@ -461,6 +501,15 @@ export function OverviewPage() {
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 <span>Nuevo</span>
+              </button>
+
+              <button
+                onClick={() => setCallOpen(true)}
+                title="Llamada en vivo con Harmon (Voz Pro)"
+                className="hidden sm:flex px-2 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-400/35 text-emerald-300 hover:bg-emerald-500/25 text-[11px] items-center gap-1"
+              >
+                <PhoneCall className="w-3.5 h-3.5" />
+                <span>Llamar</span>
               </button>
 
               <button
@@ -806,6 +855,18 @@ export function OverviewPage() {
       {/* Presentation / PDF Viewer Modal */}
       {openArtifactId && (
         <ArtifactViewerModal artifactId={openArtifactId} onClose={() => setOpenArtifactId(null)} />
+      )}
+
+      {callOpen && (
+        <HarmonCallModal
+          onClose={() => {
+            setCallOpen(false);
+            if (window.location.search.includes('call=1')) {
+              window.history.replaceState({}, '', '/');
+            }
+          }}
+          onActionExecuted={() => loadAll().catch(console.error)}
+        />
       )}
 
       {/* Archived Chat History Modal */}

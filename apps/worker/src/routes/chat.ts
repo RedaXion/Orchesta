@@ -16,6 +16,7 @@ import {
   type FinanceCtx,
   type TaskCtx,
 } from '../engine/harmon-actions';
+import { synthesizeProVoice, transcribeAudio } from '../lib/voice';
 
 export const chatRouter = new Hono<{ Bindings: Env }>();
 
@@ -149,37 +150,36 @@ chatRouter.post('/transcribe', async (c) => {
   const bytes = new Uint8Array(await audio.arrayBuffer());
   if (bytes.byteLength === 0) return c.json({ error: 'Audio vacío.' }, 400);
 
-  const ai = c.env.AI as unknown as {
-    run: (model: string, input: Record<string, unknown>) => Promise<{ text?: string }>;
-  };
-
-  let text = '';
-  let lastErr: Error | null = null;
   try {
-    let binary = '';
-    const chunkSize = 0x8000;
-    for (let i = 0; i < bytes.length; i += chunkSize) {
-      binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
-    }
-    const res = await ai.run('@cf/openai/whisper-large-v3-turbo', {
-      audio: btoa(binary),
-      language: 'es',
-    });
-    text = (res?.text ?? '').trim();
+    const text = await transcribeAudio(c.env, bytes, audio.type || 'audio/mp4');
+    return c.json({ text });
   } catch (err) {
-    lastErr = err as Error;
-    try {
-      const res = await ai.run('@cf/openai/whisper', { audio: [...bytes] });
-      text = (res?.text ?? '').trim();
-    } catch (err2) {
-      lastErr = err2 as Error;
-    }
+    return c.json({ error: `No se pudo transcribir el audio: ${(err as Error).message}` }, 500);
   }
+});
 
-  if (!text && lastErr) {
-    return c.json({ error: `No se pudo transcribir el audio: ${lastErr.message}` }, 500);
+chatRouter.post('/tts', async (c) => {
+  const body = await c.req.json<{ text?: string; speaker?: string }>().catch(() => null);
+  const text = (body?.text ?? '').trim();
+  if (!text) return c.json({ error: 'Se requiere "text".' }, 400);
+
+  try {
+    const { bytes, contentType } = await synthesizeProVoice(
+      c.env,
+      text,
+      'mp3',
+      body?.speaker || 'javier'
+    );
+    return new Response(bytes, {
+      status: 200,
+      headers: {
+        'Content-Type': contentType,
+        'Cache-Control': 'no-store',
+      },
+    });
+  } catch (err) {
+    return c.json({ error: `Error sintetizando voz: ${(err as Error).message}` }, 500);
   }
-  return c.json({ text });
 });
 
 chatRouter.post('/', async (c) => {

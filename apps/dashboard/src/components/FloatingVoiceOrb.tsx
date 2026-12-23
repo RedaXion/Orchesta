@@ -55,8 +55,13 @@ export function FloatingVoiceOrb() {
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mimeType = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : 'audio/mp4';
-      const recorder = new MediaRecorder(stream, { mimeType });
+      const preferredMime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/aac'].find(
+        (t) => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(t)
+      );
+      const recorder = preferredMime
+        ? new MediaRecorder(stream, { mimeType: preferredMime })
+        : new MediaRecorder(stream);
+      const effectiveMime = recorder.mimeType || preferredMime || 'audio/mp4';
       audioChunksRef.current = [];
 
       recorder.ondataavailable = (ev) => {
@@ -65,8 +70,8 @@ export function FloatingVoiceOrb() {
 
       recorder.onstop = async () => {
         stream.getTracks().forEach((t) => t.stop());
-        const blob = new Blob(audioChunksRef.current, { type: mimeType });
-        if (blob.size < 400) {
+        const blob = new Blob(audioChunksRef.current, { type: effectiveMime });
+        if (blob.size < 300) {
           setStatus('idle');
           return;
         }
@@ -74,7 +79,8 @@ export function FloatingVoiceOrb() {
         setStatus('transcribing');
         try {
           const form = new FormData();
-          form.append('audio', blob, mimeType.includes('webm') ? 'voice.webm' : 'voice.mp4');
+          const ext = effectiveMime.includes('webm') ? 'webm' : effectiveMime.includes('ogg') ? 'ogg' : 'mp4';
+          form.append('audio', blob, `voice.${ext}`);
           const tr = await apiFetch<{ text: string }>('/api/chat/transcribe', {
             method: 'POST',
             body: form,

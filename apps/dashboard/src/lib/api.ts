@@ -47,3 +47,20 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
   }
   return data as T;
 }
+
+export async function fetchHarmonVoiceBlob(text: string, speaker = 'javier'): Promise<Blob> {
+  const token = getAuthToken();
+  const base = getApiBaseUrl();
+  const res = await fetch(`${base}/api/chat/tts`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify({ text, speaker }),
+  });
+  if (!res.ok) {
+    throw new Error(`TTS HTTP ${res.status}`);
+  }
+  return res.blob();
+}
