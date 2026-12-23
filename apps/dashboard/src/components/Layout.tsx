@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { clearAuthToken } from '../lib/api';
+import { FloatingVoiceOrb } from './FloatingVoiceOrb';
 
 interface LayoutProps {
   onLogout: () => void;
@@ -134,6 +135,9 @@ export function Layout({ onLogout }: LayoutProps) {
         <main className="flex-1 overflow-y-auto overflow-x-hidden pb-[calc(4.5rem+env(safe-area-inset-bottom))] md:pb-0">
           <Outlet />
         </main>
+
+        {/* Global Floating Voice Command Button (available in EVERY section) */}
+        <FloatingVoiceOrb />
 
         {/* Mobile Native-like Bottom Tab Bar with iOS safe-area-bottom */}
         <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 border-t border-white/[0.09] bg-[#09090b]/92 backdrop-blur-2xl px-1 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] flex items-center justify-around">

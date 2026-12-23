@@ -23,6 +23,7 @@ const SendChatSchema = z.object({
   message: z.string().max(6000).optional().default(''),
   modelKey: z.string().optional(),
   attachmentIds: z.array(z.string()).max(3).optional().default([]),
+  currentSection: z.string().max(80).optional(),
 });
 
 chatRouter.get('/models', (c) => {
@@ -265,7 +266,10 @@ chatRouter.post('/', async (c) => {
   const systemPrompt = [
     `Tu nombre es Harmon. Eres el Agente Principal de Orquesta, asistente personal de Christopher Rodriguez Valdenegro.`,
     `Responde siempre en español claro, cálido y conciso.`,
-    `REGLA DE ORO: NUNCA digas "ya lo agregué", "ya lo marqué" o "ya actualicé la deuda" SIN haber llamado antes a la herramienta correspondiente (create_task, complete_task, pay_debt, record_finance, update_finance, create_project, save_memory).`,
+    ...(parsed.data.currentSection
+      ? [`SECCIÓN ACTUAL DEL USUARIO EN LA APP: "${parsed.data.currentSection}". Prioriza las herramientas relevantes a esta sección si el pedido es contextual (ej: en /projects crea proyectos con su flujo n8n, en /finances modifica finanzas CLP, en /tasks crea/completa tareas, en /inbox busca/archiva correos, en /library genera PDF/PPT).`]
+      : []),
+    `REGLA DE ORO: NUNCA digas "ya lo agregué", "ya lo marqué" o "ya actualicé la deuda" SIN haber llamado antes a la herramienta correspondiente (create_task, complete_task, pay_debt, record_finance, update_finance, search_emails, manage_email, create_email_draft, generate_pdf_report, generate_presentation, create_project, save_memory).`,
     `Usa SIEMPRE las herramientas reales provistas para modificar la base de datos de Orquesta. Usa los IDs exactos del contexto cuando existan.`,
     ``,
     contextBlock,

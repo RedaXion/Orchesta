@@ -118,12 +118,16 @@ export const HARMON_TOOL_DEFINITIONS = [
   },
   {
     name: 'create_project',
-    description: 'Crea un nuevo proyecto en Orquesta (con su flujo visual estilo n8n).',
+    description: 'Crea un nuevo proyecto en Orquesta Y construye automáticamente su flujo visual completo estilo n8n (nodos, agentes, herramientas y conexiones) según lo que describa Christopher.',
     parameters: {
       type: 'object',
       properties: {
-        name: { type: 'string' },
-        objective: { type: 'string' },
+        name: { type: 'string', description: 'Nombre corto y claro del proyecto' },
+        objective: { type: 'string', description: 'Objetivo detallado del proyecto' },
+        workflow_requirements: {
+          type: 'string',
+          description: 'Pasos, agentes, triggers (ej: cron semanal), herramientas (Telegram, PDF, PPT, tarea) o aprobaciones que debe tener el flujo estilo n8n',
+        },
       },
       required: ['name', 'objective'],
     },
@@ -556,18 +560,66 @@ export async function executeSingleTool(
 
     case 'create_project': {
       const name = String(args.name ?? '').trim();
+      const objective = String(args.objective ?? name).trim();
+      const wfReq = String(args.workflow_requirements ?? objective).trim();
       if (!name) return { result: { ok: false, error: 'name requerido' }, executed: null };
       const id = newId('prj');
       await db
         .prepare(
           `INSERT INTO projects (id, name, objective, status, priority, owner_agent_id, created_at, updated_at)
-           VALUES (?, ?, ?, 'ACTIVE', 7, 'ceo', ?, ?)`
+           VALUES (?, ?, ?, 'ACTIVE', 8, 'ceo', ?, ?)`
         )
-        .bind(id, name.slice(0, 120), String(args.objective ?? name).slice(0, 2000), now, now)
+        .bind(id, name.slice(0, 120), objective.slice(0, 2000), now, now)
         .run();
+
+      // Auto-build a custom tailored n8n visual graph for this project using Gemini 2.5 Flash!
+      let builtNodesCount = 0;
+      try {
+        const graphDoc = await generateRichJson(
+          env,
+          `Eres arquitecto de flujos visuales estilo n8n en Orquesta. Diseña un grafo DAG acíclico (sin ciclos) de 4 a 6 nodos a medida para el proyecto.
+Responde SOLO JSON válido con esta estructura exacta:
+{
+  "nodes": [
+    { "id": "n1", "type": "orchestaNode", "position": { "x": 60, "y": 150 }, "data": { "label": "...", "nodeType": "trigger", "description": "...", "cronExpression": "" } },
+    { "id": "n2", "type": "orchestaNode", "position": { "x": 340, "y": 150 }, "data": { "label": "...", "nodeType": "agent", "agentId": "ceo|research|software_factory|qa|bizdev|marketing|finance", "prompt": "instrucción concreta y útil" } },
+    { "id": "n3", "type": "orchestaNode", "position": { "x": 640, "y": 150 }, "data": { "label": "...", "nodeType": "tool", "toolName": "send_telegram|create_personal_task|generate_pdf|generate_ppt|web_fetch", "description": "..." } },
+    { "id": "n4", "type": "orchestaNode", "position": { "x": 940, "y": 150 }, "data": { "label": "Guardar Entregable", "nodeType": "output", "description": "..." } }
+  ],
+  "edges": [
+    { "id": "e1", "source": "n1", "target": "n2", "animated": true }
+  ]
+}
+Usa posiciones limpias de izquierda a derecha (x: 60, 340, 640, 940; si hay ramas paralelas usa y: 70 y y: 240). Todo en español.`,
+          `Proyecto: "${name}"\nObjetivo: ${objective}\nRequisitos del flujo: ${wfReq}`
+        );
+
+        const nodes = Array.isArray(graphDoc.nodes) ? graphDoc.nodes : [];
+        const edges = Array.isArray(graphDoc.edges) ? graphDoc.edges : [];
+        if (nodes.length >= 2) {
+          builtNodesCount = nodes.length;
+          await db
+            .prepare(
+              `INSERT INTO project_graphs (project_id, nodes_json, edges_json, viewport_json, version, updated_at)
+               VALUES (?, ?, ?, '{"x":0,"y":0,"zoom":0.85}', 1, ?)`
+            )
+            .bind(id, JSON.stringify(nodes), JSON.stringify(edges), now)
+            .run();
+        }
+      } catch {
+        // If graph auto-generation fails, GET /graph will cleanly fall back to starter template
+      }
+
       return {
-        result: { ok: true, id, name },
-        executed: { type: 'CREATE_PROJECT', label: `Proyecto creado: ${name}`, resourceId: id },
+        result: { ok: true, id, name, nodes_created: builtNodesCount },
+        executed: {
+          type: 'CREATE_PROJECT',
+          label:
+            builtNodesCount > 0
+              ? `Proyecto + flujo n8n (${builtNodesCount} nodos): ${name}`
+              : `Proyecto creado: ${name}`,
+          resourceId: id,
+        },
       };
     }
 

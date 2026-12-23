@@ -35,6 +35,9 @@ export function LibraryPage() {
 
   useEffect(() => {
     load().catch(console.error);
+    const onRefresh = () => load().catch(console.error);
+    window.addEventListener('orquesta:refresh', onRefresh);
+    return () => window.removeEventListener('orquesta:refresh', onRefresh);
   }, []);
 
   async function deleteArtifact(id: string) {

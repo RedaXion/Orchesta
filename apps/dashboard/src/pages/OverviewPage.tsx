@@ -165,7 +165,10 @@ export function OverviewPage() {
 
   useEffect(() => {
     loadAll().catch(console.error);
+    const onRefresh = () => loadAll().catch(console.error);
+    window.addEventListener('orquesta:refresh', onRefresh);
     return () => {
+      window.removeEventListener('orquesta:refresh', onRefresh);
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         window.speechSynthesis.cancel();
       }
@@ -532,15 +535,30 @@ export function OverviewPage() {
                       {parsedActions.map((a, i) => {
                         const isDoc =
                           (a.type === 'ARTIFACT_PRESENTATION' || a.type === 'ARTIFACT_PDF') && a.resourceId;
-                        return isDoc ? (
-                          <button
-                            key={i}
-                            onClick={() => setOpenArtifactId(a.resourceId!)}
-                            className="text-[11px] px-3 py-1 rounded-full bg-amber-400/20 hover:bg-amber-400/30 text-amber-200 border border-amber-400/40 font-medium transition-colors"
-                          >
-                            ⬇ Abrir / Descargar: {a.label}
-                          </button>
-                        ) : (
+                        const isProject = a.type === 'CREATE_PROJECT' && a.resourceId;
+                        if (isDoc) {
+                          return (
+                            <button
+                              key={i}
+                              onClick={() => setOpenArtifactId(a.resourceId!)}
+                              className="text-[11px] px-3 py-1 rounded-full bg-amber-400/20 hover:bg-amber-400/30 text-amber-200 border border-amber-400/40 font-medium transition-colors"
+                            >
+                              ⬇ Abrir / Descargar: {a.label}
+                            </button>
+                          );
+                        }
+                        if (isProject) {
+                          return (
+                            <Link
+                              key={i}
+                              to={`/projects/${a.resourceId}`}
+                              className="text-[11px] px-3 py-1 rounded-full bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-200 border border-indigo-400/40 font-medium transition-colors"
+                            >
+                              ⚡ Abrir flujo n8n: {a.label} →
+                            </Link>
+                          );
+                        }
+                        return (
                           <span
                             key={i}
                             className="text-[11px] px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"

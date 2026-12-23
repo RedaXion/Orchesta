@@ -27,6 +27,9 @@ export function ProjectsPage() {
 
   useEffect(() => {
     load().catch(console.error);
+    const onRefresh = () => load().catch(console.error);
+    window.addEventListener('orquesta:refresh', onRefresh);
+    return () => window.removeEventListener('orquesta:refresh', onRefresh);
   }, []);
 
   async function handleCreate(e: FormEvent) {
