@@ -210,7 +210,7 @@ export async function runHarmonWithTools(
             messages: msgs,
             tools: OPENAI_TOOLS,
             tool_choice: 'auto',
-            max_tokens: 3000,
+            max_tokens: 900,
           }),
         });
         if (!res.ok) throw new Error(`${opt.label} HTTP ${res.status}: ${(await res.text()).slice(0, 180)}`);
@@ -412,16 +412,32 @@ export async function runHarmonWithTools(
 
     return { reply, executed, durationMs };
   } catch (err) {
+    const errMsg = (err as Error).message || '';
     await logUsage(env.DB, {
       agentId: 'ceo',
       provider: opt.provider,
       model: opt.model,
       durationMs: Date.now() - started,
       status: 'ERROR',
-      errorMessage: (err as Error).message,
+      errorMessage: errMsg,
       approxIn: 0,
       approxOut: 0,
     });
+
+    // Automatic 429 / 5xx fallback chain so Harmon NEVER fails on Groq TPM limits!
+    const isRateOrServerErr = /429|rate_limit|500|502|503|504/i.test(errMsg);
+    if (isRateOrServerErr) {
+      const fallbackOrder = ['groq-qwen-3.8-27b', 'groq-gpt-oss-20b', 'wai-llama-3.3-70b'];
+      const currentIdx = fallbackOrder.indexOf(opt.key);
+      const nextKey = fallbackOrder.find((k, idx) => idx > currentIdx && k !== opt.key);
+      if (nextKey) {
+        const nextOpt = MODEL_OPTIONS.find((m) => m.key === nextKey);
+        if (nextOpt && isModelAvailable(env, nextOpt)) {
+          return runHarmonWithTools(env, nextOpt, systemPrompt, history, ctx, now);
+        }
+      }
+    }
+
     throw err;
   }
 }

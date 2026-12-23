@@ -303,22 +303,33 @@ export function detectFallbackActions(
 async function generateRichJson(env: Env, systemPrompt: string, userPrompt: string): Promise<Record<string, unknown>> {
   let raw = '';
   if (env.GROQ_API_KEY) {
-    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env.GROQ_API_KEY}` },
-      body: JSON.stringify({
-        model: 'openai/gpt-oss-120b',
-        response_format: { type: 'json_object' },
-        max_tokens: 3200,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-      }),
-    });
-    if (res.ok) {
-      const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
-      raw = data.choices?.[0]?.message?.content?.trim() ?? '';
+    // Use separate Groq TPM buckets (qwen3.8-27b -> gpt-oss-20b -> gpt-oss-120b) before Workers AI fallback
+    for (const groqModel of ['qwen/qwen3.8-27b', 'openai/gpt-oss-20b', 'openai/gpt-oss-120b']) {
+      try {
+        const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env.GROQ_API_KEY}` },
+          body: JSON.stringify({
+            model: groqModel,
+            response_format: { type: 'json_object' },
+            max_tokens: 2200,
+            messages: [
+              { role: 'system', content: systemPrompt },
+              { role: 'user', content: userPrompt },
+            ],
+          }),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+          const text = data.choices?.[0]?.message?.content?.trim() ?? '';
+          if (text) {
+            raw = text;
+            break;
+          }
+        }
+      } catch {
+        // try next model
+      }
     }
   }
   if (!raw) {
